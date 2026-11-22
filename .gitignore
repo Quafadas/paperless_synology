@@ -1,0 +1,9 @@
+out/
+.bsp/
+.metals/
+.bloop/
+.idea/
+.vscode/
+dist/
+conf/credentials
+conf/frame.conf

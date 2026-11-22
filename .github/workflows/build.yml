@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Tests (Scala Native, aarch64 Linux)
+        run: ./mill --no-server __.test
+
+  binaries:
+    needs: test
+    runs-on: ubuntu-24.04-arm # native aarch64: no qemu, LLVM runs at full speed
+    strategy:
+      matrix:
+        link: [dynamic, static] # spike 1 decides which one runs on the DS118 (glibc version)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Release build
+        env:
+          FRAME_RELEASE: "1"
+          FRAME_STATIC: ${{ matrix.link == 'static' && '1' || '0' }}
+        run: ./mill --no-server '{server,indexer,spike}.nativeLink'
+      - name: Collect binaries
+        run: |
+          mkdir dist
+          cp out/server/nativeLink.dest/out  dist/frame-server
+          cp out/indexer/nativeLink.dest/out dist/frame-indexer
+          cp out/spike/nativeLink.dest/out   dist/frame-spike
+          strip dist/*
+      - name: Report linking and the newest glibc symbol needed (compare with `ldd --version` on the NAS)
+        run: |
+          for f in dist/*; do
+            echo "== $f"; file "$f"; ls -l "$f"
+            objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 || true
+          done
+      - name: Smoke test
+        run: dist/frame-spike --once
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frame-aarch64-${{ matrix.link }}
+          path: dist/

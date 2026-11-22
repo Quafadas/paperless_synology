@@ -1,0 +1,24 @@
+# frame/conf/frame.conf: every key is optional; the values shown are the defaults.
+
+# Port the frame fetches from (allow it in DSM's firewall from the frame's IP only).
+port = 8090
+
+# Synology Photos API, over loopback.
+api = http://127.0.0.1:5000
+
+# cover = fill 480x800 and crop; contain = whole photo with white bars (risk 4).
+crop.mode = cover
+# For photos taller than 3:5: 0 keeps the top, 0.5 centres. Lower = more headroom.
+crop.bias = 0.35
+jpeg.quality = 90
+
+# Which spaces to read hearts from, and items per API page.
+spaces = personal,shared
+page.size = 500
+
+# The favourites and thumbnail calls. Replace with what spike 2 / Chrome DevTools shows.
+# The indexer adds offset, limit, additional and _sid (list) or id, cache_key, type, size and _sid (thumbnail).
+favourites.personal = api=SYNO.Foto.Favorite&method=list&version=1
+favourites.shared   = api=SYNO.FotoTeam.Favorite&method=list&version=1
+thumbnail.personal  = api=SYNO.Foto.Thumbnail&method=get&version=1
+thumbnail.shared    = api=SYNO.FotoTeam.Thumbnail&method=get&version=1

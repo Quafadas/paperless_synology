@@ -1,0 +1,59 @@
+//| mill-version: 1.3.1
+package build
+
+import mill.*
+import mill.scalalib.*
+import mill.scalanativelib.*
+import mill.scalanativelib.api.*
+
+/** Shared settings for every Scala Native module in the build.
+  *
+  * Environment switches (read at build time):
+  *   - FRAME_RELEASE=1  optimised binary (ReleaseFast); default is a quick debug build
+  *   - FRAME_STATIC=1   fully static link, to sidestep the DS118's glibc version (risk 1)
+  */
+trait FrameModule extends ScalaNativeModule {
+  def scalaVersion       = "3.3.9"
+  def scalaNativeVersion = "0.5.12"
+
+  def scalacOptions = Seq("-deprecation", "-feature", "-Wunused:all")
+
+  def frameEnv = Task.Input {
+    (Task.env.get("FRAME_RELEASE").contains("1"), Task.env.get("FRAME_STATIC").contains("1"))
+  }
+
+  def releaseMode = Task {
+    if frameEnv()._1 then ReleaseMode.ReleaseFast else ReleaseMode.Debug
+  }
+
+  def nativeLinkingOptions = Task {
+    super.nativeLinkingOptions() ++ (if frameEnv()._2 then Seq("-static") else Nil)
+  }
+
+  trait FrameTests extends ScalaNativeTests with TestModule.Utest {
+    def mvnDeps = Seq(mvn"com.lihaoyi::utest::0.9.5")
+  }
+}
+
+/** Slot logic, picking, index format, config and libc time. No third-party deps. */
+object core extends FrameModule {
+  object test extends FrameTests
+}
+
+/** Always-on server: two fixed routes, standard library only. */
+object server extends FrameModule {
+  def moduleDeps = Seq(core)
+  object test extends FrameTests
+}
+
+/** Weekly job: Synology Photos API → 480 × 800 JPEG cache. */
+object indexer extends FrameModule {
+  def moduleDeps = Seq(core)
+  def mvnDeps    = Seq(mvn"com.lihaoyi::ujson::4.4.3")
+  object test extends FrameTests
+}
+
+/** Spike 1: proves a Scala Native binary runs on the DS118 (ServerSocket + localtime_r). */
+object spike extends FrameModule {
+  def moduleDeps = Seq(core)
+}
