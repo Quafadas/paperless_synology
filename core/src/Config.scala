@@ -10,10 +10,11 @@ final case class Config(
     cropBias: Double = 0.35,
     jpegQuality: Int = 90,
     cropMode: String = "cover",
-    spaces: Seq[String] = Seq("personal", "shared"),
+    spaces: Seq[String] = Seq("shared"), // spike 2: the family hearts photos in Shared Space only
     pageSize: Int = 500,
     favourites: Map[String, String] = Config.DefaultFavourites,
-    thumbnails: Map[String, String] = Config.DefaultThumbnails
+    thumbnails: Map[String, String] = Config.DefaultThumbnails,
+    frames: Vector[FrameSpec] = Frames.Default
 )
 
 /** One family account: whose hearts count. `deviceToken` skips the OTP when the account uses 2FA. */
@@ -27,13 +28,14 @@ final case class FrameRoot(root: Path):
   def credentials: Path = root.resolve("conf").resolve("credentials")
 
 object Config:
-  /** Base parameters of the "list favourites" call per space. CONFIRM IN SPIKE 2: paste the call captured
-    * in Chrome DevTools into `conf/frame.conf` as `favourites.<space> = api=...&method=...&version=...`.
+  /** Base parameters of the "list favourites" call per space: the item list with the favourite filter.
+    * `shared` was captured from Synology Photos in Chrome DevTools in spike 2 (DSM 7, 2026-11); `personal`
+    * is the same call on the personal API and is unconfirmed. Values are literal (the client URL-encodes them).
     * The indexer adds offset, limit, additional and _sid.
     */
   val DefaultFavourites: Map[String, String] = Map(
-    "personal" -> "api=SYNO.Foto.Favorite&method=list&version=1",
-    "shared"   -> "api=SYNO.FotoTeam.Favorite&method=list&version=1"
+    "personal" -> "api=SYNO.Foto.Browse.Item&method=list_with_filter&version=7&favorite=[true]",
+    "shared"   -> "api=SYNO.FotoTeam.Browse.Item&method=list_with_filter&version=7&favorite=[true]"
   )
 
   /** Base parameters of the thumbnail call per space; the indexer adds id, cache_key, type, size and _sid. */
@@ -73,7 +75,10 @@ object Config:
       spaces = kv.get("spaces").map(_.split(',').map(_.trim).filter(_.nonEmpty).toSeq).getOrElse(d.spaces),
       pageSize = kv.get("page.size").map(_.toInt).getOrElse(d.pageSize),
       favourites = d.favourites ++ prefixed(kv, "favourites."),
-      thumbnails = d.thumbnails ++ prefixed(kv, "thumbnail.")
+      thumbnails = d.thumbnails ++ prefixed(kv, "thumbnail."),
+      frames = prefixed(kv, "frame.").map(Frames.parse).toSeq match
+        case Seq() => d.frames
+        case fs    => Frames.validate(fs)
     )
 
   private def prefixed(kv: Map[String, String], prefix: String): Map[String, String] =

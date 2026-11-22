@@ -1,0 +1,87 @@
+# TODO: left to verify
+
+The code is written and the 52 tests pass on macOS. Everything below needs CI, the NAS or the frame. The order follows the plan: retire the risk that could change the design first.
+
+## 0. CI
+
+- [x] The first workflow run on `main` passes: tests on `ubuntu-24.04-arm`, and both the `dynamic` and `static` matrix jobs build.
+- [x] The static link works. It has never been built, because macOS can't link `-static`. If it fails, read the linker error before dropping it.
+- [x] Note the newest `GLIBC_x.y` printed for each dynamic binary in the "Report linking" step. All three need `GLIBC_2.34` (run 45050992214).
+- [x] The smoke test (`frame-spike --once`) prints a sane local time on the runner. Both builds: `17:45 local, slot 1, next wake in 374 min` (runner is UTC).
+
+## 1. Accounts (before any spike)
+
+Decision: keep hearts, so each person's own DSM login is stored in `conf/credentials`. It is a full DSM login, not a Photos-only one, so these checks matter.
+
+- [x] `<Account1>` is no longer in the administrators group. A separate admin account (with 2FA) does DSM administration.
+- [x] `<Account2>` is not in the administrators group either.
+- [x] The built-in `admin` account is disabled.
+- [x] Each person agrees to their password being stored in `conf/credentials`.
+- [x] Neither stored password is reused anywhere else.
+- [x] Find out which accounts use 2FA. `<Account1>`: yes, needs a device token. `<Account2>`: no, password only.
+- [ ] `conf/` (or the whole `frame` share) is excluded from Hyper Backup, Snapshot Replication and Cloud Sync, so the credentials never leave the NAS.
+
+## 2. Spike 1: binary runs on the DS118 (risk 1)
+
+- [x] On the NAS: `uname -m` prints `aarch64`. DSM has no `ldd`, but `/lib/libc.so.6` is a plain file (glibc 2.34+ naming), and the dynamic build runs, so `GLIBC_2.34` is there.
+- [x] Download both CI artifact sets, then run `frame-spike --once` from each one. Both print `20:1x local, slot 1, next wake in 22x min`, matching `date` (CET).
+- [x] Run `frame-spike` (no args) and `curl http://<nas-ip>:8090/` from a laptop. The curl from the Mac returned the `ok` line. Time zone checked: `TZ` unset, `/etc/localtime` → `Europe/Amsterdam`, which has the same DST rules as Zurich.
+- [x] Decide on dynamic or static and note it in the README. Dynamic; static is the tested fallback.
+
+## 3. Spike 2: Synology Photos API (risks 2 and 7)
+
+Run `scripts/spike-api.sh <account>` on the NAS over SSH, once per account. Family accounts have no SSH, so log in as `<admin-account>` and pass the family account as the argument. The script logs in over the API, so that still tests the non-admin login.
+
+- [x] Port 5000 doesn't redirect to HTTPS (`200`, no redirect URL). No sttp curl fallback needed.
+- [x] Login with `SYNO.API.Auth` v6 and `format=sid` works for a non-admin account, but **only without a `session` parameter**. `session=SynologyPhotos` gave error 402 (permission denied). It's now removed from `SynologyApi` login, device-token login and logout, and the script sends no session by default (`SESSION=<name>` to try one).
+  - [x] `<Account2>`: logs in. Its first 400s were an old password, now reset. Put the new one in `conf/credentials` at deploy.
+  - [x] `<Account1>` (2FA): confirm the no-session run with `OTP=` logged in. The pasted output had no `device_id`, so it may have been `<Account2>` again.
+- [x] Find the real favourites call. Captured in Chrome DevTools: favourites are a filter on the item list, `api=SYNO.FotoTeam.Browse.Item&method=list_with_filter&version=7&favorite=[true]`. Now the default in `Config`, `conf/frame.conf.example` and the script. The fake NAS in the tests answers only this call.
+  - [x] The 2021 defaults are wrong on this DSM: `SYNO.Foto.Favorite` / `list` gives 103 (no such method), and `SYNO.FotoTeam.Favorite` gives 102 (no such API).
+  - [x] **Shared Space only.** Personal Space is empty and not used, so `spaces = shared` is the default. The `personal` call is the same pattern on `SYNO.Foto.Browse.Item`, unconfirmed.
+- [x] Run `sh spike-api.sh <Account2>` on the NAS with the new default. It lists 2 favourites (items 19661 landscape, 19725 portrait), and the XL thumbnail of 19725 comes back `200 image/jpeg`, 650 KB.
+- [x] The response has `list[].id`, `type`, `additional.thumbnail.cache_key`, `xl: ready`, `resolution` and `orientation`, as `SynologyApi.parseItems` expects (seen in DevTools).
+- [x] How big `xl` is: 1280 px on the **short** side (1280 × 1919 for a 5464 × 8192 photo), not the long side. That leaves plenty of room for 480 × 800 and any panel up to 1280 px wide. Other sizes seen in the response: `sm`, `m`, `preview` (broken here); not needed.
+- [x] The thumbnail call (`type=unit`, `size=xl`) returns an upright `image/jpeg` with no EXIF orientation tag (`sips`: orientation nil), so stb decodes it the right way up. Only checked on one `orientation: 1` photo; a photo shot sideways (orientation 6/8) is still worth one look in week 1.
+- [x] Risk 7: run the script for both accounts.
+  - [x] **Hearts are per person.** The favourite filter returns each account's own hearts: `<Account2>` gets 19661 and 19725, `<Account1>` gets 19661, 19649, 19840, 19668, 19662 (first page of 5). So reading every account and merging is needed, as built.
+  - [x] Both accounts list the same item ID for the same photo (19661, `<photo>.jpg`), so `Indexer.collect` dedupes it and the cache holds it once.
+  - [x] Each account's session fetches thumbnails of Shared Space items (`<Account2>`: 19725, `<Account1>`: 19662, both `200 image/jpeg`).
+- [ ] 2FA accounts: `frame-indexer /volume1/frame --device-token <account> <otp>` returns a token, and a later login with it needs no OTP.
+- [ ] The token shows up in DSM (Personal → Security → trusted devices) as `frame-indexer`. Revoke it there, run the indexer, and check the log says "device token was revoked" (error 404). Then set it up again.
+- [x] `<Account1>` has Secure SignIn approve-sign-in (`authenticator`) as well as OTP, and an OTP login through the API still works (no session parameter, `enable_device_token=yes`). DSM returned the token as `did`; there is no separate `device_id` field, which matches `SynologyApi.deviceToken`.
+- [ ] The login response's `did` (the device token the indexer stores) appeared in chat output before the script hid it. After Spike 2, revoke any `frame-indexer` trusted device for `<Account1>` and create a new one at deploy.
+
+## 4. Spike 3: the frame (risk 3)
+
+- [ ] Flash the offline firmware with the Chrome Web-UI.
+- [ ] Find the settings format the firmware reads: field name, unit (seconds or minutes), and whether it takes an image URL. Fix it in [server/src/Settings.scala](server/src/Settings.scala) and update the expected JSON in `FrameServerTests`.
+- [ ] Find whether the `timeout` from `settings.json` applies to the current wake or the next one. If it's the next one, `Slots.plan` needs a change.
+- [ ] Portrait orientation: a 480 × 800 JPEG shows upright with the frame hanging in portrait.
+- [ ] `logs/server.log` shows the frame's IP as the DHCP-reserved one, and it matches the `frame.*` line in `conf/frame.conf` (an unknown IP gets 403).
+- [ ] Does the firmware crop, letterbox or reject an image that isn't exactly 480 × 800? Ours always is.
+- [ ] The frame handles a 503 with a 1-hour retry (empty cache) without getting stuck.
+- [ ] Risk 5: check Wi-Fi signal strength in the Web-UI at the mounting spot.
+
+## 5. Deploy and lock down
+
+- [ ] `frame` shared folder (`bin/ cache/ conf/ logs/`) and a `frame` user with access to that folder only and every app permission set to Deny.
+- [ ] `chmod +x bin/*`, `chmod 600 conf/credentials`, owner `frame`.
+- [ ] Run the indexer once by hand as `frame`. Check the log, `cache/portrait.tsv`, and a few JPEGs in `cache/480x800/`.
+- [ ] Task Scheduler (both tasks run as `frame`, not root): boot-up `frame-server`, weekly `frame-indexer`, both logging to `logs/`.
+- [ ] Reboot the NAS and confirm `frame-server` comes back.
+- [ ] DHCP reservation for the frame, and its `frame.<name> = <ip> 480x800` line in `conf/frame.conf`. Firewall: port 8090 from the frames' IPs only. No UPnP or port forwarding for 8090.
+- [ ] Disable SSH again.
+
+## 6. Run for a week
+
+- [ ] Wake times in `logs/server.log` fall near 00:00 and 11:30, early wakes within 20 minutes.
+- [ ] Morning and afternoon photos differ, with no repeats until every photo has been shown.
+- [ ] Risk 4: review about 20 real crops. If heads clip, lower `crop.bias` or set `crop.mode = contain`.
+- [ ] The weekly log reports `0 failures` and exit code 0.
+- [ ] Check memory and CPU on the DS118 during the indexer run.
+- [ ] Risk 6, after the next DSM or Photos update: the indexer still finds favourites. If not, the old cache stays, and the log says so.
+
+## Housekeeping
+
+- [x] The CLAUDE.md layout section matches the code again (no `Favourites.scala`; `Pick` is a shared seeded shuffle; multi-frame cache layout).

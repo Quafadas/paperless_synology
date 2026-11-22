@@ -1,20 +1,17 @@
 package frame
 
-/** Where the source pixels go on the 480 × 800 canvas. Source rect (sx, sy, sw, sh) is scaled into
-  * destination rect (dx, dy, dw, dh); the rest of the canvas is white.
+/** Where the source pixels go on the frame's canvas (its panel size, e.g. 480 × 800). Source rect
+  * (sx, sy, sw, sh) is scaled into destination rect (dx, dy, dw, dh); the rest of the canvas is white.
   */
 final case class Placement(sx: Int, sy: Int, sw: Int, sh: Int, dx: Int, dy: Int, dw: Int, dh: Int)
 
 object Crop:
-  val Width  = 480
-  val Height = 800
-
   /** "cover" fills the frame and crops the excess; "contain" shows the whole photo with white bars.
     *
-    * @param bias vertical position of a cover crop on a photo taller than 3:5: 0 = keep the top,
+    * @param bias vertical position of a cover crop on a photo taller than the panel: 0 = keep the top,
     *             0.5 = centre. Below 0.5 keeps more headroom (risk 4: heads clipped).
     */
-  def place(w: Int, h: Int, mode: String, bias: Double, outW: Int = Width, outH: Int = Height): Placement =
+  def place(w: Int, h: Int, mode: String, bias: Double, outW: Int, outH: Int): Placement =
     require(w > 0 && h > 0, s"bad source size ${w}x$h")
     val b = bias.max(0.0).min(1.0)
     mode match
@@ -32,5 +29,3 @@ object Crop:
           val sh = math.max(1, math.round(w.toDouble * outH / outW).toInt).min(h)
           Placement(0, math.round((h - sh) * b).toInt, w, sh, 0, 0, outW, outH)
       case other => throw new IllegalArgumentException(s"crop.mode must be cover or contain, not $other")
-
-  def isPortrait(w: Int, h: Int): Boolean = h > w

@@ -4,28 +4,39 @@ import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
-/** The weekly job: lists every account's favourites, caches each portrait photo as a 480 × 800 JPEG,
-  * then swaps in the new index.
+/** The weekly job: lists every account's favourites, sorts them into a portrait and a landscape pool,
+  * renders each photo once per configured panel size of its orientation
+  * (`cache/<width>x<height>/<file>`), then swaps in the new indexes (`cache/<orientation>.tsv`).
+  * Orientations with no configured frame are skipped, and so are square photos.
   *
   * Failure rules:
-  *   - Anything failing for one account or space makes the run partial: the new index keeps the old
-  *     entries it could not re-check, nothing is deleted, exit code 1.
-  *   - Zero favourites from a complete run while the old index had photos looks like an API change
+  *   - Anything failing for one account or space makes the run partial: the new indexes keep the old
+  *     entries they could not re-check, nothing is deleted, exit code 1.
+  *   - Zero favourites from a complete run while the old indexes had photos looks like an API change
   *     (risk 6): the old cache is kept, exit code 1.
-  *   - Otherwise the index is replaced atomically and unreferenced JPEGs are deleted, exit code 0.
+  *   - Otherwise the indexes are replaced atomically and unused JPEGs are deleted, exit code 0.
   */
 final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: SynologyApi, log: String => Unit):
-  private val cache = root.cache
+  private val cache  = root.cache
+  private val active = Frames.orientations(conf.frames)
+  private val sizes  = active.map(o => o -> Frames.sizes(conf.frames, o)).toMap
 
-  final case class Result(index: Vector[Entry], failures: Vector[String], fetched: Int, landscape: Int)
+  final case class Result(pools: Map[Orientation, Vector[Entry]], failures: Vector[String], fetched: Int, skipped: Int)
+
+  private def target(size: FrameSpec, file: String): Path = cache.resolve(size.sizeDir).resolve(file)
+
+  /** True if `file` is rendered for every panel size of orientation `o`. */
+  private def cachedIn(o: Orientation, file: String): Boolean =
+    sizes(o).forall(s => Files.isRegularFile(target(s, file)))
 
   def collect(): Result =
     Files.createDirectories(cache)
-    val found     = mutable.LinkedHashMap.empty[String, Entry]
-    val failures  = Vector.newBuilder[String]
-    val rejected  = mutable.Set.empty[String]
-    var fetched   = 0
-    var landscape = 0
+    sizes.values.flatten.foreach(s => Files.createDirectories(cache.resolve(s.sizeDir)))
+    val found    = mutable.LinkedHashMap.empty[String, (Orientation, Entry)]
+    val failures = Vector.newBuilder[String]
+    val rejected = mutable.Set.empty[String]
+    var fetched  = 0
+    var skipped  = 0
 
     for a <- accounts do
       try
@@ -36,52 +47,63 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
               val favs = api.favourites(sid, space)
               log(s"${a.name}: ${favs.size} favourites in $space space")
               for f <- favs if !found.contains(f.key) && !rejected.contains(f.key) do
-                val target = cache.resolve(f.file)
-                if Files.isRegularFile(target) then found(f.key) = Entry(f.key, f.file)
-                else
-                  try
-                    val thumb  = api.thumbnail(sid, f)
-                    val (w, h) = Images.size(thumb)
-                    if !Crop.isPortrait(w, h) then
-                      rejected += f.key
-                      landscape += 1
-                    else
-                      val jpg = Images.render(thumb, Crop.place(w, h, conf.cropMode, conf.cropBias), conf.jpegQuality)
-                      Indexer.writeAtomic(target, jpg)
-                      found(f.key) = Entry(f.key, f.file)
-                      fetched += 1
-                  catch
-                    case e: Exception =>
-                      failures += s"${a.name}/${f.key} (${f.filename}): ${e.getMessage}"
+                val entry = Entry(f.key, f.file)
+                active.find(cachedIn(_, f.file)) match
+                  case Some(o) => found(f.key) = (o, entry)
+                  case None =>
+                    try
+                      val thumb  = api.thumbnail(sid, f)
+                      val (w, h) = Images.size(thumb)
+                      Orientation.of(w, h).filter(active.contains) match
+                        case None =>
+                          rejected += f.key
+                          skipped += 1
+                        case Some(o) =>
+                          for s <- sizes(o) if !Files.isRegularFile(target(s, f.file)) do
+                            val p = Crop.place(w, h, conf.cropMode, conf.cropBias, s.width, s.height)
+                            Indexer.writeAtomic(target(s, f.file), Images.render(thumb, p, conf.jpegQuality, s.width, s.height))
+                          found(f.key) = (o, entry)
+                          fetched += 1
+                    catch
+                      case e: Exception =>
+                        failures += s"${a.name}/${f.key} (${f.filename}): ${e.getMessage}"
             catch case e: Exception => failures += s"${a.name}/$space: ${e.getMessage}"
         finally
           try api.logout(sid)
           catch case e: Exception => log(s"${a.name}: logout failed: ${e.getMessage}")
       catch case e: Exception => failures += s"${a.name}: ${e.getMessage}"
 
-    Result(found.values.toVector, failures.result(), fetched, landscape)
+    val pools = active.map(o => o -> found.values.collect { case (`o`, e) => e }.toVector).toMap
+    Result(pools, failures.result(), fetched, skipped)
 
   /** Runs the job and returns the process exit code. */
   def run(): Int =
-    val old = PhotoIndex.read(cache)
+    val old = active.map(o => o -> PhotoIndex.read(cache, o)).toMap
     val r   = collect()
     r.failures.foreach(f => log(s"FAILED $f"))
-    log(s"${r.index.size} portrait favourites (${r.fetched} new, ${r.landscape} landscape skipped), ${r.failures.size} failures")
+    val counts = active.map(o => s"${r.pools(o).size} ${o.label}").mkString(", ")
+    log(s"$counts favourites (${r.fetched} new, ${r.skipped} skipped: no frame for their orientation), ${r.failures.size} failures")
 
-    if r.failures.isEmpty && r.index.isEmpty && old.nonEmpty then
-      log(s"no favourites found but the old index has ${old.size}: keeping the old cache (API change? see risk 6)")
+    if r.failures.isEmpty && r.pools.values.forall(_.isEmpty) && old.values.exists(_.nonEmpty) then
+      log(s"no favourites found but the old indexes have photos: keeping the old cache (API change? see risk 6)")
       1
     else if r.failures.nonEmpty then
-      val keys   = r.index.map(_.id).toSet
-      val kept   = old.filter(e => !keys.contains(e.id) && Files.isRegularFile(cache.resolve(e.file)))
-      val merged = r.index ++ kept
-      if merged.nonEmpty then PhotoIndex.writeAtomic(cache, merged)
-      log(s"partial run: index has ${merged.size} photos (${kept.size} kept from last week), nothing deleted")
+      for o <- active do
+        val keys   = r.pools(o).map(_.id).toSet
+        val kept   = old(o).filter(e => !keys.contains(e.id) && cachedIn(o, e.file))
+        val merged = r.pools(o) ++ kept
+        if merged.nonEmpty then PhotoIndex.writeAtomic(cache, o, merged)
+        log(s"partial run: ${o.label} index has ${merged.size} photos (${kept.size} kept from last week), nothing deleted")
       1
     else
-      PhotoIndex.writeAtomic(cache, r.index)
-      val removed = Indexer.prune(cache, r.index.map(_.file).toSet)
-      log(s"index replaced: ${r.index.size} photos, $removed old files removed")
+      for o <- active do PhotoIndex.writeAtomic(cache, o, r.pools(o))
+      val keep    = sizes.flatMap((o, ss) => ss.map(_.sizeDir -> r.pools(o).map(_.file).toSet)).toMap
+      val removed = Indexer.prune(cache, keep, active.map(PhotoIndex.fileName).toSet)
+      log(s"indexes replaced: $counts photos, $removed old files removed")
+      for o <- active do
+        val m = conf.frames.count(_.orientation == o)
+        if r.pools(o).size < m then
+          log(s"warning: ${r.pools(o).size} ${o.label} photos for $m ${o.label} frames, so frames will show the same photo")
       0
 
 object Indexer:
@@ -94,17 +116,35 @@ object Indexer:
     Files.write(tmp, bytes)
     Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
 
-  /** Deletes `*.jpg` and stray `*.tmp` files in the cache that the index does not reference. */
-  def prune(cache: Path, keep: Set[String]): Int =
-    val stream = Files.list(cache)
-    try
-      val stale = stream.iterator().asScala.toList.filter { p =>
-        val n = p.getFileName.toString
-        (n.endsWith(".jpg") && !keep.contains(n)) || n.endsWith(".jpg.tmp")
-      }
-      stale.foreach(Files.delete)
-      stale.size
+  private def list(dir: Path): List[Path] =
+    val stream = Files.list(dir)
+    try stream.iterator().asScala.toList
     finally stream.close()
+
+  /** Deletes what no configured frame uses and returns how many files went:
+    *   - in each `<width>x<height>` folder, `*.jpg` not in `keep(folder)` and stray `*.jpg.tmp`;
+    *     a folder not in `keep` (no frame of that size any more) is emptied and removed;
+    *   - in the cache root, `*.jpg` / `*.jpg.tmp` (pre-multi-frame layout) and `*.tsv` not in `indexes`.
+    * Nothing else is touched.
+    */
+  def prune(cache: Path, keep: Map[String, Set[String]], indexes: Set[String]): Int =
+    var removed = 0
+    def isJpg(n: String) = n.endsWith(".jpg") || n.endsWith(".jpg.tmp")
+    for p <- list(cache) do
+      val n = p.getFileName.toString
+      if Files.isDirectory(p) && Frames.SizeDir.matches(n) then
+        val files = keep.getOrElse(n, Set.empty)
+        val stale = list(p).filter { f =>
+          val fn = f.getFileName.toString
+          Files.isRegularFile(f) && (fn.endsWith(".jpg.tmp") || (fn.endsWith(".jpg") && !files.contains(fn)))
+        }
+        stale.foreach(Files.delete)
+        removed += stale.size
+        if !keep.contains(n) && list(p).isEmpty then Files.delete(p)
+      else if Files.isRegularFile(p) && (isJpg(n) || (n.endsWith(".tsv") && !indexes.contains(n))) then
+        Files.delete(p)
+        if isJpg(n) then removed += 1
+    removed
 
   private val usage =
     """usage: frame-indexer <frame-folder>                              weekly run
@@ -120,6 +160,7 @@ object Indexer:
             val conf = Config.load(root)
             val accts = Config.loadCredentials(root)
             log(s"frame-indexer starting: ${accts.size} accounts, spaces ${conf.spaces.mkString(",")}, ${conf.apiBase}")
+            log(s"frames: ${conf.frames.map(f => s"${f.name} ${f.sizeDir}").mkString(", ")}")
             new Indexer(root, conf, accts, new SynologyApi(conf), log).run()
           catch
             case e: Exception =>

@@ -29,8 +29,8 @@ object Images:
     if FrameImageC.frame_info(img.at(0), img.length, w, h) != 0 then throw new ImageException("not a JPEG or PNG")
     (!w, !h)
 
-  /** Crops/scales `img` per `p` onto a white canvas and returns it as JPEG. */
-  def render(img: Array[Byte], p: Placement, quality: Int, outW: Int = Crop.Width, outH: Int = Crop.Height): Array[Byte] =
+  /** Crops/scales `img` per `p` onto a white `outW` × `outH` canvas and returns it as JPEG. */
+  def render(img: Array[Byte], p: Placement, quality: Int, outW: Int, outH: Int): Array[Byte] =
     if img.isEmpty then throw new ImageException("empty image")
     val out = stackalloc[Ptr[Byte]]()
     val len = stackalloc[CInt]()

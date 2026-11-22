@@ -1,24 +1,32 @@
 # frame/conf/frame.conf: every key is optional; the values shown are the defaults.
 
-# Port the frame fetches from (allow it in DSM's firewall from the frame's IP only).
+# Port the frames fetch from (allow it in DSM's firewall from the frames' IPs only).
 port = 8090
+
+# Frames: frame.<name> = <ip> <width>x<height>. The server tells frames apart by IP (DHCP reservation),
+# and the size sets the orientation: taller than wide = portrait. Frames of one orientation never show
+# the same photo in the same slot. With no frame lines: one portrait 480x800 frame answering any IP.
+# frame.living = 192.168.1.40 480x800
+# frame.study = 192.168.1.42 1200x1600
+# frame.hall  = 192.168.1.41 800x480
 
 # Synology Photos API, over loopback.
 api = http://127.0.0.1:5000
 
-# cover = fill 480x800 and crop; contain = whole photo with white bars (risk 4).
+# cover = fill the panel and crop; contain = whole photo with white bars (risk 4).
 crop.mode = cover
-# For photos taller than 3:5: 0 keeps the top, 0.5 centres. Lower = more headroom.
+# For photos taller than the panel: 0 keeps the top, 0.5 centres. Lower = more headroom.
 crop.bias = 0.35
 jpeg.quality = 90
 
-# Which spaces to read hearts from, and items per API page.
-spaces = personal,shared
+# Which spaces to read hearts from, and items per API page. The family uses Shared Space only;
+# add `personal` (comma-separated) to read Personal Space hearts too.
+spaces = shared
 page.size = 500
 
-# The favourites and thumbnail calls. Replace with what spike 2 / Chrome DevTools shows.
+# The favourites and thumbnail calls, as Synology Photos makes them (Chrome DevTools, spike 2). Values are literal.
 # The indexer adds offset, limit, additional and _sid (list) or id, cache_key, type, size and _sid (thumbnail).
-favourites.personal = api=SYNO.Foto.Favorite&method=list&version=1
-favourites.shared   = api=SYNO.FotoTeam.Favorite&method=list&version=1
+favourites.personal = api=SYNO.Foto.Browse.Item&method=list_with_filter&version=7&favorite=[true]   # unconfirmed
+favourites.shared   = api=SYNO.FotoTeam.Browse.Item&method=list_with_filter&version=7&favorite=[true]   # spike 2
 thumbnail.personal  = api=SYNO.Foto.Thumbnail&method=get&version=1
 thumbnail.shared    = api=SYNO.FotoTeam.Thumbnail&method=get&version=1

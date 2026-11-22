@@ -62,6 +62,41 @@ object PickTests extends TestSuite:
     test("single photo") {
       assert(Pick.pick(LocalDate(2026, 1, 1), 0, 1) == 0)
     }
+    test("one frame of one is the plain walk") {
+      val d = LocalDate(2026, 11, 22)
+      for slot <- 0 to 1 do assert(Pick.pick(d, slot, 9, 0, 1) == Pick.pick(d, slot, 9))
+    }
+    test("frames of one orientation never show the same photo in a slot") {
+      for n <- Seq(3, 7, 40); m <- Seq(1, 2, 3); month <- 1 to 12; day <- 1 to 28; slot <- 0 to 1 do
+        val picks = (0 until m).map(k => Pick.pick(LocalDate(2026, month, day), slot, n, k, m))
+        assert(picks.distinct.size == m)
+    }
+    test("no photo repeats across all frames until the pool is shown") {
+      // 3 frames, 12 photos: each run of 4 slots (aligned to a cycle) shows every photo exactly once
+      val (n, m) = (12, 3)
+      val seq0   = LocalDate(2026, 1, 1).epochDay * 2
+      val first  = Iterator.from(0).map(seq0 + _).find(s => s * m % n == 0).get
+      def at(seq: Long) = (LocalDate(2026, 1, 1 + ((seq - seq0) / 2).toInt), ((seq - seq0) % 2).toInt)
+      for c <- 0 until 3 do
+        val picks = for s <- 0 until n / m; k <- 0 until m yield
+          val (d, slot) = at(first + c * (n / m) + s)
+          Pick.pick(d, slot, n, k, m)
+        assert(picks.sorted == (0 until n))
+    }
+    test("3 frames, 11 photos: no repeat within a cycle of 9, at most 2 sit out") {
+      val (n, m) = (11, 3)
+      val seq0   = LocalDate(2026, 1, 1).epochDay * 2
+      val first  = Iterator.from(0).map(seq0 + _).find(s => s * m % 9 == 0).get
+      def at(seq: Long) = (LocalDate(2026, 1, 1 + ((seq - seq0) / 2).toInt), ((seq - seq0) % 2).toInt)
+      for c <- 0 until 4 do
+        val picks = for s <- 0 until 3; k <- 0 until m yield
+          val (d, slot) = at(first + c * 3 + s)
+          Pick.pick(d, slot, n, k, m)
+        assert(picks.distinct.size == 9)
+    }
+    test("bad frame share is rejected") {
+      assert(scala.util.Try(Pick.pick(LocalDate(2026, 1, 1), 0, 5, 2, 2)).isFailure)
+    }
     test("fnv1a known vector") {
       assert(Pick.fnv1a("a") == 0xaf63dc4c8601ec8cL)
     }
@@ -73,20 +108,21 @@ object PhotoIndexTests extends TestSuite:
       val text = "# comment\nb\tb.jpg\na\ta.jpg\nbad line\nx\t../etc/passwd\ny\tfoo.png\n"
       assert(PhotoIndex.parse(text) == Vector(Entry("b", "b.jpg"), Entry("a", "a.jpg")))
     }
-    test("writeAtomic then read round-trips, sorted, no temp left") {
+    test("writeAtomic then read round-trips, sorted, no temp left, one file per orientation") {
       val dir = Files.createTempDirectory("idx")
-      PhotoIndex.writeAtomic(dir, Seq(Entry("2", "p_2.jpg"), Entry("1", "p_1.jpg")))
-      assert(PhotoIndex.read(dir) == Vector(Entry("1", "p_1.jpg"), Entry("2", "p_2.jpg")))
-      PhotoIndex.writeAtomic(dir, Seq(Entry("3", "p_3.jpg")))
-      assert(PhotoIndex.read(dir) == Vector(Entry("3", "p_3.jpg")))
-      assert(!Files.exists(dir.resolve("index.tsv.tmp")))
+      PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("2", "p_2.jpg"), Entry("1", "p_1.jpg")))
+      assert(PhotoIndex.read(dir, Orientation.Portrait) == Vector(Entry("1", "p_1.jpg"), Entry("2", "p_2.jpg")))
+      PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("3", "p_3.jpg")))
+      assert(PhotoIndex.read(dir, Orientation.Portrait) == Vector(Entry("3", "p_3.jpg")))
+      assert(PhotoIndex.read(dir, Orientation.Landscape).isEmpty)
+      assert(Files.exists(dir.resolve("portrait.tsv")), !Files.exists(dir.resolve("portrait.tsv.tmp")))
     }
     test("missing index reads empty") {
-      assert(PhotoIndex.read(Files.createTempDirectory("idx")).isEmpty)
+      assert(PhotoIndex.read(Files.createTempDirectory("idx"), Orientation.Portrait).isEmpty)
     }
     test("writeAtomic rejects unsafe names") {
       val dir = Files.createTempDirectory("idx")
-      val r = scala.util.Try(PhotoIndex.writeAtomic(dir, Seq(Entry("1", "../x.jpg"))))
+      val r = scala.util.Try(PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("1", "../x.jpg"))))
       assert(r.failed.get.isInstanceOf[IllegalArgumentException])
     }
   }
@@ -102,6 +138,42 @@ object ConfigTests extends TestSuite:
       val c = Config.parse("favourites.personal = api=SYNO.Foto.Browse.Item&method=list_with_filter&version=1&favorite=true\n")
       assert(c.favourites("personal").contains("list_with_filter"), c.favourites("shared").contains("FotoTeam"))
       assert(Config.parseParams(c.favourites("personal")).last == ("favorite" -> "true"))
+    }
+    test("no frame lines: one portrait 480x800 frame for any IP") {
+      assert(Config.parse("").frames == Vector(FrameSpec("frame", "*", 480, 800)))
+    }
+    test("frames parse, sorted by name") {
+      val c = Config.parse("frame.study = 192.168.1.42 1200x1600\nframe.hall = 192.168.1.41 800x480\nframe.kitchen=192.168.1.40  480x800\n")
+      assert(c.frames.map(_.name) == Vector("hall", "kitchen", "study"))
+      assert(c.frames.head == FrameSpec("hall", "192.168.1.41", 800, 480), c.frames.head.orientation == Orientation.Landscape)
+      assert(c.frames(2).sizeDir == "1200x1600", c.frames(2).orientation == Orientation.Portrait)
+    }
+    test("bad frame lines are rejected") {
+      for line <- Seq(
+          "frame.a = 192.168.1.40",            // no size
+          "frame.a = 192.168.1.400 480x800",   // bad IP
+          "frame.a = host 480x800",            // names are not resolved
+          "frame.a = 192.168.1.40 800x800",    // square
+          "frame.a = 192.168.1.40 480x9000",   // too big
+          "frame.a/b = 192.168.1.40 480x800",  // name used in logs only, but keep it plain
+          "frame.a = 192.168.1.40 480x800\nframe.b = 192.168.1.40 800x480" // shared IP
+        )
+      do assert(scala.util.Try(Config.parse(line)).isFailure)
+    }
+    test("frame lookup: exact IP wins over *, unknown is None") {
+      val fs = Vector(FrameSpec("a", "192.168.1.40", 480, 800), FrameSpec("b", "192.168.1.41", 480, 800))
+      assert(Frames.byIp(fs, "192.168.1.41").map(_.name) == Some("b"), Frames.byIp(fs, "::ffff:192.168.1.40").map(_.name) == Some("a"))
+      assert(Frames.byIp(fs, "192.168.1.99").isEmpty)
+      assert(Frames.byIp(fs :+ FrameSpec("c", "*", 480, 800), "192.168.1.99").map(_.name) == Some("c"))
+    }
+    test("share counts frames of the same orientation only") {
+      val fs = Vector(FrameSpec("a", "1.1.1.1", 480, 800), FrameSpec("b", "1.1.1.2", 800, 480), FrameSpec("c", "1.1.1.3", 1200, 1600))
+      assert(Frames.share(fs, fs(0)) == (0, 2), Frames.share(fs, fs(2)) == (1, 2), Frames.share(fs, fs(1)) == (0, 1))
+      assert(Frames.sizes(fs, Orientation.Portrait).map(_.sizeDir) == Vector("480x800", "1200x1600"))
+    }
+    test("photo orientation") {
+      assert(Orientation.of(3, 4).contains(Orientation.Portrait), Orientation.of(4, 3).contains(Orientation.Landscape))
+      assert(Orientation.of(4, 4).isEmpty)
     }
     test("credentials") {
       val a = Config.parseCredentials("# who\nsimon\tpw1\nanna\tpw\t2\ttok\n".replace("pw\t2", "pw2"))

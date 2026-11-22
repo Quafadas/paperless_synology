@@ -58,21 +58,24 @@ object HttpClientTests extends TestSuite:
 object CropTests extends TestSuite:
   val tests = Tests {
     test("3:4 phone portrait: trims the sides, centred") {
-      assert(Crop.place(960, 1280, "cover", 0.35) == Placement(96, 0, 768, 1280, 0, 0, 480, 800))
+      assert(Crop.place(960, 1280, "cover", 0.35, 480, 800) == Placement(96, 0, 768, 1280, 0, 0, 480, 800))
     }
     test("tall 9:16 portrait: trims top/bottom by bias") {
-      val p = Crop.place(720, 1280, "cover", 0.25)
+      val p = Crop.place(720, 1280, "cover", 0.25, 480, 800)
       assert(p.sw == 720, p.sh == 1200, p.sy == 20)
-      assert(Crop.place(720, 1280, "cover", 0.0).sy == 0, Crop.place(720, 1280, "cover", 1.0).sy == 80)
+      assert(Crop.place(720, 1280, "cover", 0.0, 480, 800).sy == 0, Crop.place(720, 1280, "cover", 1.0, 480, 800).sy == 80)
     }
     test("exact 3:5 is untouched") {
-      assert(Crop.place(480, 800, "cover", 0.5) == Placement(0, 0, 480, 800, 0, 0, 480, 800))
+      assert(Crop.place(480, 800, "cover", 0.5, 480, 800) == Placement(0, 0, 480, 800, 0, 0, 480, 800))
     }
     test("contain letterboxes a 3:4 photo") {
-      assert(Crop.place(960, 1280, "contain", 0.5) == Placement(0, 0, 960, 1280, 0, 80, 480, 640))
+      assert(Crop.place(960, 1280, "contain", 0.5, 480, 800) == Placement(0, 0, 960, 1280, 0, 80, 480, 640))
+    }
+    test("landscape panel: 4:3 photo trims top/bottom by bias") {
+      assert(Crop.place(1280, 960, "cover", 0.0, 800, 480) == Placement(0, 0, 1280, 768, 0, 0, 800, 480))
     }
     test("bad mode") {
-      assert(scala.util.Try(Crop.place(1, 2, "stretch", 0)).isFailure)
+      assert(scala.util.Try(Crop.place(1, 2, "stretch", 0, 480, 800)).isFailure)
     }
   }
 
@@ -83,21 +86,21 @@ object ImagesTests extends TestSuite:
     }
     test("render 960x1280 → 480x800 JPEG") {
       val src = TestImages.jpeg(960, 1280)
-      val out = Images.render(src, Crop.place(960, 1280, "cover", 0.35), 90)
+      val out = Images.render(src, Crop.place(960, 1280, "cover", 0.35, 480, 800), 90, 480, 800)
       assert(out(0) == 0xff.toByte, out(1) == 0xd8.toByte, Images.size(out) == (480, 800))
       assert(out.length > 5000, out.length < 400000)
     }
     test("contain mode") {
-      val out = Images.render(TestImages.jpeg(960, 1280), Crop.place(960, 1280, "contain", 0.5), 90)
+      val out = Images.render(TestImages.jpeg(960, 1280), Crop.place(960, 1280, "contain", 0.5, 480, 800), 90, 480, 800)
       assert(Images.size(out) == (480, 800))
     }
     test("garbage is rejected") {
       assert(scala.util.Try(Images.size(Array[Byte](1, 2, 3))).isFailure)
-      assert(scala.util.Try(Images.render(Array[Byte](1, 2, 3), Placement(0, 0, 1, 1, 0, 0, 1, 1), 90)).isFailure)
+      assert(scala.util.Try(Images.render(Array[Byte](1, 2, 3), Placement(0, 0, 1, 1, 0, 0, 1, 1), 90, 1, 1)).isFailure)
     }
     test("bad geometry is rejected, not a crash") {
       val src = TestImages.jpeg(64, 64)
-      assert(scala.util.Try(Images.render(src, Placement(0, 0, 65, 64, 0, 0, 480, 800), 90)).isFailure)
+      assert(scala.util.Try(Images.render(src, Placement(0, 0, 65, 64, 0, 0, 480, 800), 90, 480, 800)).isFailure)
     }
   }
 
@@ -122,6 +125,9 @@ object SynologyApiTests extends TestSuite:
     test("API error surfaces the code, and redirects hint at HTTPS") {
       val api1 = new SynologyApi(Config(), (_, _) => HttpResponse(200, Map.empty, """{"success":false,"error":{"code":400}}""".getBytes(UTF_8)))
       assert(scala.util.Try(api1.login(Account("a", "b", None))).failed.get.getMessage.contains("400"))
+      val api404 = new SynologyApi(Config(), (_, _) => HttpResponse(200, Map.empty, """{"success":false,"error":{"code":404}}""".getBytes(UTF_8)))
+      val msg404 = scala.util.Try(api404.login(Account("a", "b", Some("tok")))).failed.get.getMessage
+      assert(msg404.contains("404"), msg404.contains("device token was revoked"))
       val api2 = new SynologyApi(Config(), (_, _) => HttpResponse(302, Map("location" -> "https://x:5001/"), Array.emptyByteArray))
       assert(scala.util.Try(api2.login(Account("a", "b", None))).failed.get.getMessage.contains("HTTPS"))
     }
@@ -149,7 +155,7 @@ final class FakeSynology(
           json(s"""{"success":true,"data":{"sid":"$sid"}}""")
         else json("""{"success":false,"error":{"code":400}}""")
       case ("SYNO.API.Auth", "logout") => json("""{"success":true}""")
-      case (api, "list") if user.isDefined =>
+      case (api, "list_with_filter") if user.isDefined && p.get("favorite").contains("[true]") => // the call spike 2 captured
         val space = if api.startsWith("SYNO.FotoTeam") then "shared" else "personal"
         val all   = favs.getOrElse((user.get, space), Nil)
         val page  = all.slice(p("offset").toInt, p("offset").toInt + p("limit").toInt)
@@ -170,11 +176,15 @@ object IndexerEndToEndTests extends TestSuite:
     root
 
   val accounts = Seq(Account("simon", "pw1", None), Account("anna", "pw2", None))
-  val conf     = Config(pageSize = 2)
+  val conf     = Config(pageSize = 2, spaces = Seq("personal", "shared")) // the fake serves both spaces
   val quiet: String => Unit = _ => ()
 
   def jpgs(p: Path): Set[String] =
-    Files.list(p).toArray.map(_.asInstanceOf[Path].getFileName.toString).filter(_.endsWith(".jpg")).toSet
+    if !Files.isDirectory(p) then Set.empty
+    else Files.list(p).toArray.map(_.asInstanceOf[Path].getFileName.toString).filter(_.endsWith(".jpg")).toSet
+
+  def portrait(root: FrameRoot) = PhotoIndex.read(root.cache, Orientation.Portrait)
+  def p480(root: FrameRoot)     = root.cache.resolve("480x800")
 
   val tests = Tests {
     test("merges accounts, dedupes shared items, skips landscape, pages") {
@@ -188,10 +198,11 @@ object IndexerEndToEndTests extends TestSuite:
       )
       val root = setup()
       val code = new Indexer(root, conf, accounts, new SynologyApi(conf, fake.http), quiet).run()
-      val idx  = PhotoIndex.read(root.cache)
+      val idx  = portrait(root)
       assert(code == 0, idx.map(_.id) == Vector("p1", "p3", "s10", "s11"))
-      assert(jpgs(root.cache) == idx.map(_.file).toSet)
-      idx.foreach(e => assert(Images.size(Files.readAllBytes(root.cache.resolve(e.file))) == (480, 800)))
+      assert(jpgs(p480(root)) == idx.map(_.file).toSet, jpgs(root.cache).isEmpty)
+      assert(!Files.exists(root.cache.resolve("landscape.tsv"))) // no landscape frame configured
+      idx.foreach(e => assert(Images.size(Files.readAllBytes(p480(root).resolve(e.file))) == (480, 800)))
       // the shared item hearted by both is fetched once
       assert(fake.calls.count(c => c.get("method").contains("get") && c.get("id").contains("10")) == 1)
 
@@ -201,9 +212,9 @@ object IndexerEndToEndTests extends TestSuite:
         Map(("simon", "personal") -> Seq((1L, 96, 128), (4L, 96, 128)), ("anna", "shared") -> Seq((11L, 96, 128)))
       )
       val code2 = new Indexer(root, conf, accounts, new SynologyApi(conf, fake2.http), quiet).run()
-      assert(code2 == 0, PhotoIndex.read(root.cache).map(_.id) == Vector("p1", "p4", "s11"))
+      assert(code2 == 0, portrait(root).map(_.id) == Vector("p1", "p4", "s11"))
       assert(fake2.calls.count(_.get("method").contains("get")) == 1)
-      assert(jpgs(root.cache).size == 3)
+      assert(jpgs(p480(root)).size == 3)
     }
     test("a wrong password keeps last week's photos and deletes nothing") {
       val root = setup()
@@ -211,7 +222,7 @@ object IndexerEndToEndTests extends TestSuite:
       new Indexer(root, conf, accounts, new SynologyApi(conf, FakeSynology(Map("simon" -> "pw1", "anna" -> "pw2"), favs).http), quiet).run()
       val changed = FakeSynology(Map("simon" -> "pw1", "anna" -> "NEW"), favs)
       val code    = new Indexer(root, conf, accounts, new SynologyApi(conf, changed.http), quiet).run()
-      assert(code == 1, PhotoIndex.read(root.cache).map(_.id) == Vector("p1", "p2"), jpgs(root.cache).size == 2)
+      assert(code == 1, portrait(root).map(_.id) == Vector("p1", "p2"), jpgs(p480(root)).size == 2)
     }
     test("an empty favourites list does not wipe a working cache") {
       val root = setup()
@@ -219,18 +230,54 @@ object IndexerEndToEndTests extends TestSuite:
       new Indexer(root, conf, accounts.take(1), new SynologyApi(conf, one.http), quiet).run()
       val none = FakeSynology(Map("simon" -> "pw1"), Map.empty)
       val code = new Indexer(root, conf, accounts.take(1), new SynologyApi(conf, none.http), quiet).run()
-      assert(code == 1, PhotoIndex.read(root.cache).size == 1)
+      assert(code == 1, portrait(root).size == 1)
     }
     test("one bad thumbnail is a partial run, the rest are cached") {
       val root = setup()
       val fake = FakeSynology(Map("simon" -> "pw1"), Map(("simon", "personal") -> Seq((1L, 96, 128), (2L, 96, 128))), failThumb = Set(2L))
       val code = new Indexer(root, conf, accounts.take(1), new SynologyApi(conf, fake.http), quiet).run()
-      assert(code == 1, PhotoIndex.read(root.cache).map(_.id) == Vector("p1"))
+      assert(code == 1, portrait(root).map(_.id) == Vector("p1"))
     }
     test("all logins failing on first run writes no index") {
       val root = setup()
       val fake = FakeSynology(Map.empty, Map.empty)
       val code = new Indexer(root, conf, accounts, new SynologyApi(conf, fake.http), quiet).run()
-      assert(code == 1, !Files.exists(root.cache.resolve(PhotoIndex.FileName)))
+      assert(code == 1, !Files.exists(root.cache.resolve("portrait.tsv")))
+    }
+    test("several frames: a pool per orientation, a render per panel size") {
+      val frames = Config.parse(
+        "frame.kitchen = 192.168.1.40 480x800\nframe.study = 192.168.1.42 600x1000\nframe.hall = 192.168.1.41 800x480\n"
+      ).frames
+      val c    = conf.copy(frames = frames)
+      val fake = FakeSynology(Map("simon" -> "pw1"), Map(("simon", "personal") -> Seq((1L, 96, 128), (2L, 128, 96), (3L, 64, 64))))
+      val root = setup()
+      assert(new Indexer(root, c, accounts.take(1), new SynologyApi(c, fake.http), quiet).run() == 0)
+      assert(portrait(root).map(_.id) == Vector("p1"), PhotoIndex.read(root.cache, Orientation.Landscape).map(_.id) == Vector("p2"))
+      def size(dir: String, id: String) = Images.size(Files.readAllBytes(root.cache.resolve(dir).resolve(s"${id}_${id.drop(1)}_1.jpg")))
+      assert(size("480x800", "p1") == (480, 800), size("600x1000", "p1") == (600, 1000), size("800x480", "p2") == (800, 480))
+      assert(jpgs(root.cache.resolve("800x480")).size == 1, jpgs(p480(root)).size == 1) // square photo 3 skipped
+      assert(fake.calls.count(_.get("method").contains("get")) == 3)
+    }
+    test("a new panel size renders the missing size; a removed one is pruned with the old layout") {
+      val root = setup()
+      val favs = Map(("simon", "personal") -> Seq((1L, 96, 128), (2L, 96, 128)))
+      new Indexer(root, conf, accounts.take(1), new SynologyApi(conf, FakeSynology(Map("simon" -> "pw1"), favs).http), quiet).run()
+      // leftovers from the single-frame layout
+      Files.write(root.cache.resolve("index.tsv"), "p1\tp1_1_1.jpg\n".getBytes(UTF_8))
+      Files.write(root.cache.resolve("p1_1_1.jpg"), Array[Byte](1))
+      Files.createDirectories(root.cache.resolve("keep-me"))
+
+      val c2   = conf.copy(frames = Vector(FrameSpec("big", "192.168.1.42", 600, 1000)))
+      val fake = FakeSynology(Map("simon" -> "pw1"), favs)
+      assert(new Indexer(root, c2, accounts.take(1), new SynologyApi(c2, fake.http), quiet).run() == 0)
+      assert(fake.calls.count(_.get("method").contains("get")) == 2) // 600x1000 was missing for both
+      assert(jpgs(root.cache.resolve("600x1000")).size == 2, !Files.exists(p480(root)))
+      assert(!Files.exists(root.cache.resolve("index.tsv")), !Files.exists(root.cache.resolve("p1_1_1.jpg")))
+      assert(Files.isDirectory(root.cache.resolve("keep-me")), portrait(root).size == 2)
+
+      // a third run with the same frames fetches nothing
+      val fake3 = FakeSynology(Map("simon" -> "pw1"), favs)
+      assert(new Indexer(root, c2, accounts.take(1), new SynologyApi(c2, fake3.http), quiet).run() == 0)
+      assert(fake3.calls.count(_.get("method").contains("get")) == 0)
     }
   }

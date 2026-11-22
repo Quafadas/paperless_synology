@@ -6,13 +6,15 @@ import java.nio.file.{Files, Path, StandardCopyOption}
 /** One cached photo: its Synology item key and the JPEG file name inside `cache/`. */
 final case class Entry(id: String, file: String)
 
-/** The cache index: `cache/index.tsv`, one `id<TAB>file` line per photo, sorted by id.
+/** The cache indexes: `cache/portrait.tsv` and `cache/landscape.tsv`, one `id<TAB>file` line per photo,
+  * sorted by id. Each is the photo pool for every frame of that orientation; the JPEG itself is
+  * `cache/<width>x<height>/<file>`, one copy per panel size.
   *
   * The indexer writes it to a temp file and renames it over the old one, so the server never sees a
   * half-written index.
   */
 object PhotoIndex:
-  val FileName = "index.tsv"
+  def fileName(o: Orientation): String = s"${o.label}.tsv"
 
   /** File names must be plain `[A-Za-z0-9_-]+.jpg`: the server never serves anything else. */
   private val SafeFile = "^[A-Za-z0-9_-]{1,128}\\.jpg$".r
@@ -33,14 +35,14 @@ object PhotoIndex:
   def render(entries: Seq[Entry]): String =
     entries.sortBy(_.id).map(e => s"${e.id}\t${e.file}\n").mkString
 
-  /** Reads `cacheDir/index.tsv`; empty if missing. */
-  def read(cacheDir: Path): Vector[Entry] =
-    val p = cacheDir.resolve(FileName)
+  /** Reads `cacheDir/<orientation>.tsv`; empty if missing. */
+  def read(cacheDir: Path, o: Orientation): Vector[Entry] =
+    val p = cacheDir.resolve(fileName(o))
     if Files.isRegularFile(p) then parse(new String(Files.readAllBytes(p), UTF_8)) else Vector.empty
 
   /** Writes the index to a temp file in the same directory, then renames it into place. */
-  def writeAtomic(cacheDir: Path, entries: Seq[Entry]): Unit =
+  def writeAtomic(cacheDir: Path, o: Orientation, entries: Seq[Entry]): Unit =
     entries.foreach(e => require(isSafeFile(e.file), s"unsafe file name: ${e.file}"))
-    val tmp = cacheDir.resolve(FileName + ".tmp")
+    val tmp = cacheDir.resolve(fileName(o) + ".tmp")
     Files.write(tmp, render(entries).getBytes(UTF_8))
-    Files.move(tmp, cacheDir.resolve(FileName), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    Files.move(tmp, cacheDir.resolve(fileName(o)), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

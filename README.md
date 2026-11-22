@@ -1,11 +1,11 @@
 # paperless_synology
 
-Shows a hearted family photo from Synology Photos on a 7" paperlesspaper e-ink frame, changing at 00:00 and 11:30. Everything stays on the home network. The design and its reasoning are in [eink-photo-frame-project-plan.md](eink-photo-frame-project-plan.md).
+Shows hearted family photos from Synology Photos on paperlesspaper e-ink frames, changing at 00:00 and 11:30. Each frame shows a different photo. Today that is one 7" portrait frame (480 × 800); more frames, other sizes and landscape frames are a line each in `conf/frame.conf`. Everything stays on the home network. The design and its reasoning are in [eink-photo-frame-project-plan.md](eink-photo-frame-project-plan.md).
 
 | Binary | Runs | Does |
 | --- | --- | --- |
-| `frame-indexer` | weekly (Task Scheduler) | Logs in as each family account, lists favourites, fetches XL thumbnails, keeps portrait ones, writes 480 × 800 JPEGs and `cache/index.tsv` |
-| `frame-server` | always (boot-up task) | Serves `/frame/settings.json` (sleep until the next slot) and `/frame/current.jpg` on :8090 |
+| `frame-indexer` | weekly (Task Scheduler) | Logs in as each family account, lists favourites, fetches XL thumbnails, sorts them into portrait and landscape pools (only orientations some frame uses), renders one JPEG per configured panel size into `cache/<w>x<h>/`, and writes `cache/portrait.tsv` / `cache/landscape.tsv` |
+| `frame-server` | always (boot-up task) | Serves `/frame/settings.json` (sleep until the next slot) and `/frame/current.jpg` on :8090, recognising each frame by its IP |
 | `frame-spike` | once | Spike 1: proves a Scala Native binary runs on the DS118 |
 
 ## Build and test
@@ -20,25 +20,31 @@ FRAME_RELEASE=1 FRAME_STATIC=1 ./mill ...        # fully static (Linux only)
 
 The binaries land in `out/<module>/nativeLink.dest/out`. Binaries for the NAS come from CI ([.github/workflows/build.yml](.github/workflows/build.yml)). CI runs on `ubuntu-24.04-arm` and uploads two artifact sets, `frame-aarch64-dynamic` and `frame-aarch64-static`. Its log prints the newest glibc symbol each dynamic binary needs.
 
+**Deploy the `frame-aarch64-dynamic` set.** Spike 1 (2026-11-22) ran both sets on the DS118 (aarch64, DSM glibc has `GLIBC_2.34`). Both work and read the local time correctly. Dynamic is the normal way to link glibc and needs no `dlopen` workaround, and DSM updates only raise glibc. If a DSM update ever breaks it, switch to the static set, which is also tested.
+
 ## Code map
 
-- [core/src](core/src): `Slots` (slot plan), `Pick` (which photo a slot shows), `PhotoIndex` (index format, atomic write), `Config`, `LocalTime` (libc `localtime_r`).
+- [core/src](core/src): `Slots` (slot plan), `Pick` (which photo a frame shows in a slot), `PhotoIndex` (index format, atomic write), `Frames` (frame list, orientation, lookup by IP), `Config`, `LocalTime` (libc `localtime_r`).
 - [server/src](server/src): `FrameServer` (two fixed routes) and `Settings` (the firmware's JSON).
 - [indexer/src](indexer/src): `HttpClient` (HTTP/1.0 over a socket), `SynologyApi`, `Crop`, `Images` + [frame_image.c](indexer/resources/scala-native/frame_image.c) (vendored stb), `Indexer` (the weekly job).
 
-**Photo choice.** Slots are numbered (two per day). Each run of *n* slots walks one seeded shuffle of the index, so no photo repeats until all have been shown, and a retried wake gets the same photo. There is still no stored state.
+**Frames.** Each frame is a `frame.<name> = <ip> <width>x<height>` line in `conf/frame.conf`. The size sets its orientation (taller than wide = portrait) and the cache folder it is served from. The server recognises a frame by its IP (give each frame a DHCP reservation) and answers unknown IPs with 403. With no `frame.*` lines there is one portrait 480 × 800 frame that answers any IP, which is the single-frame setup.
 
-**Weekly run safety.** Image files and the index are written to a temp file and renamed into place. If one account or space fails (for example a changed password), the run is partial: last week's photos stay in the index, nothing is deleted, and the exit code is 1. A complete run that finds zero favourites while the old index has photos is treated as an API change, and the old cache is kept.
+**Photo choice.** Slots are numbered (two per day). The frames of one orientation share one seeded shuffle of that orientation's pool: in each slot, frame *k* of *m* (by name) takes the next position after frame *k − 1*. So two frames never show the same photo in the same slot, nothing repeats until a cycle of the pool has been shown, and a retried wake gets the same photo. With *m* frames a cycle is the largest multiple of *m* that fits in the pool, so up to *m − 1* photos wait for the next cycle. Adding or removing a frame starts a new sequence. There is still no stored state.
+
+**Weekly run safety.** Image files and the indexes are written to a temp file and renamed into place. If one account or space fails (for example a changed password), the run is partial: last week's photos stay in the indexes, nothing is deleted, and the exit code is 1. A complete run that finds zero favourites while the old indexes have photos is treated as an API change, and the old cache is kept. A complete run deletes JPEGs that are no longer in an index, and the size folders of panels no longer configured.
+
+**Adding a frame.** Add its line to `conf/frame.conf`, give it a DHCP reservation, allow its IP on :8090, run the indexer by hand (it renders only what is missing for a new size), and restart the server. The XL thumbnail is 1280 px on its short side (spike 2: 1280 × 1919 for a 2:3 photo), so a panel up to 1280 px wide in its orientation gets no upscaling.
 
 ## Still to confirm on hardware
 
 | What | Where to change it |
 | --- | --- |
-| Spike 1: the binary runs on the DS118 (dynamic or static) | Pick the CI artifact set that works |
 | Spike 2: the exact favourites call, Personal vs Shared Space, IDs across accounts | `favourites.*` / `thumbnail.*` in `conf/frame.conf`; no rebuild needed. Run [scripts/spike-api.sh](scripts/spike-api.sh) on the NAS |
 | Spike 2: whether port 5000 redirects to HTTPS | The indexer says so in its log; needs the sttp curl backend fallback |
 | Spike 3: the offline firmware's settings format (`timeout` name and unit) | [server/src/Settings.scala](server/src/Settings.scala) |
 | Risk 4: crops cutting people out | `crop.mode` (`cover`/`contain`) and `crop.bias` |
+| The peer IP the server sees for a frame | `logs/server.log` prints it; it must match the `frame.*` line |
 
 ## Deploy on the DS118
 
@@ -47,12 +53,14 @@ Follow "DSM setup and security" in the plan. In short:
 1. Create the `frame` shared folder with `bin/ cache/ conf/ logs/`, and a non-admin `frame` user with access to that folder only.
 2. Upload `frame-server` and `frame-indexer` to `bin/`. Copy [conf/frame.conf.example](conf/frame.conf.example) to `conf/frame.conf` and [conf/credentials.example](conf/credentials.example) to `conf/credentials`.
 3. Over SSH (temporarily enabled): `chmod +x bin/*`, `chmod 600 conf/credentials`, `chown frame conf/credentials`. For a 2FA account, run `bin/frame-indexer /volume1/frame --device-token <account> <otp>` and add the token as the third column. Then disable SSH again.
+
+   `conf/credentials` holds full DSM logins (password plus a device token that skips 2FA), not Photos-only ones. Only non-admin accounts go in it, and `conf/` stays out of Hyper Backup, Snapshot Replication and Cloud Sync. If the indexer log says the device token was revoked or expired (DSM error 404), run `--device-token` again and replace the third column. Until then the frame keeps showing the existing cache.
 4. Set up Task Scheduler, with both tasks running as `frame`:
    - Boot-up: `/volume1/frame/bin/frame-server /volume1/frame >> /volume1/frame/logs/server.log 2>&1`
    - Weekly: `/volume1/frame/bin/frame-indexer /volume1/frame >> /volume1/frame/logs/indexer.log 2>&1`
 
    Run the weekly task once by hand before the first boot-up start.
-5. Point the frame at `http://<nas-ip>:8090/frame/settings.json`. Add a DHCP reservation for the frame, and allow :8090 from its IP only.
+5. Point each frame at `http://<nas-ip>:8090/frame/settings.json`. Add a DHCP reservation for each frame, put its IP and size in a `frame.<name>` line in `conf/frame.conf`, and allow :8090 from the frames' IPs only.
 
 **Updates:** CI builds the binaries. Upload them with File Station, then stop and start the boot-up task.
 

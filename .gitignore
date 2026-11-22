@@ -7,3 +7,5 @@ out/
 dist/
 conf/credentials
 conf/frame.conf
+# family photos saved by scripts/spike-api.sh
+spike-thumb-*.jpg
