@@ -27,7 +27,8 @@ trait FrameModule extends ScalaNativeModule {
   }
 
   def nativeLinkingOptions = Task {
-    super.nativeLinkingOptions() ++ (if frameEnv()._2 then Seq("-static") else Nil)
+    // --wrap=dlopen: see core/resources/scala-native/static_no_dlopen.c (runtime dlopen crashes static binaries)
+    super.nativeLinkingOptions() ++ (if frameEnv()._2 then Seq("-static", "-Wl,--wrap=dlopen") else Nil)
   }
 
   trait FrameTests extends ScalaNativeTests with TestModule.Utest {
