@@ -1,11 +1,11 @@
 # paperless_synology
 
-Shows hearted family photos from Synology Photos on paperlesspaper e-ink frames, changing at 00:00 and 11:30. Each frame shows a different photo. Today that is one 7" portrait frame (480 × 800); more frames, other sizes and landscape frames are a line each in `conf/frame.conf`. Everything stays on the home network. The design and its reasoning are in [eink-photo-frame-project-plan.md](eink-photo-frame-project-plan.md).
+Shows hearted family photos from Synology Photos on paperlesspaper e-ink frames, changing at 00:00 and 11:30. Each frame shows a different photo. Today that is one 7.3" frame (800 × 480 panel) hung in portrait; more frames, other sizes and landscape frames are a line each in `conf/frame.conf`. Everything stays on the home network. The design and its reasoning are in [eink-photo-frame-project-plan.md](eink-photo-frame-project-plan.md).
 
 | Binary | Runs | Does |
 | --- | --- | --- |
-| `frame-indexer` | weekly (Task Scheduler) | Logs in as each family account, lists favourites, fetches XL thumbnails, sorts them into portrait and landscape pools (only orientations some frame uses), renders one JPEG per configured panel size into `cache/<w>x<h>/`, and writes `cache/portrait.tsv` / `cache/landscape.tsv` |
-| `frame-server` | always (boot-up task) | Serves `/frame/settings.json` (sleep until the next slot) and `/frame/current.jpg` on :8090, recognising each frame by its IP |
+| `frame-indexer` | weekly (Task Scheduler) | Logs in as each family account, lists favourites, fetches XL thumbnails, sorts them into portrait and landscape pools (only orientations some frame uses), renders one dithered 4-bit BMP per configured frame size into `cache/<w>x<h>[-cw\|-ccw]/`, and writes `cache/portrait.tsv` / `cache/landscape.tsv` |
+| `frame-server` | always (boot-up task) | Serves `/frame/settings.json` (fixed settings) and `/frame/current.bmp` (with the sleep until the next slot) on :8090, recognising each frame by its IP |
 | `frame-spike` | once | Spike 1: proves a Scala Native binary runs on the DS118 |
 
 ## Build and test
@@ -25,14 +25,16 @@ The binaries land in `out/<module>/nativeLink.dest/out`. Binaries for the NAS co
 ## Code map
 
 - [core/src](core/src): `Slots` (slot plan), `Pick` (which photo a frame shows in a slot), `PhotoIndex` (index format, atomic write), `Frames` (frame list, orientation, lookup by IP), `Config`, `LocalTime` (libc `localtime_r`).
-- [server/src](server/src): `FrameServer` (two fixed routes) and `Settings` (the firmware's JSON).
+- [server/src](server/src): `FrameServer` (two fixed routes) and `Settings` (what the firmware reads: settings JSON, sleep header, status headers).
 - [indexer/src](indexer/src): `HttpClient` (HTTP/1.0 over a socket), `SynologyApi`, `Crop`, `Images` + [frame_image.c](indexer/resources/scala-native/frame_image.c) (vendored stb), `Indexer` (the weekly job).
 
-**Frames.** Each frame is a `frame.<name> = <ip> <width>x<height>` line in `conf/frame.conf`. The size sets its orientation (taller than wide = portrait) and the cache folder it is served from. The server recognises a frame by its IP (give each frame a DHCP reservation) and answers unknown IPs with 403. With no `frame.*` lines there is one portrait 480 × 800 frame that answers any IP, which is the single-frame setup.
+**Images (spike 3).** The 7.3" panel is a 6-colour Spectra 6 e-paper with muted inks: its white is a light grey and its green is nearly black. The offline firmware shows a 4-bit, top-down BMP of exactly the panel size without touching it, and dithers anything else itself against ideal colours, which looks washed out. So the indexer boosts saturation and contrast (`image.saturation`, `image.contrast`), dithers against the panel's measured colours, and writes that BMP (about 190 KB for 800 × 480). The firmware never turns a picture by 90°, so a portrait-hung 7.3" frame is configured `480x800 cw` and the indexer turns the picture for it.
+
+**Frames.** Each frame is a `frame.<name> = <ip> <width>x<height> [cw|ccw]` line in `conf/frame.conf`. The size is the picture as it hangs: it sets the orientation (taller than wide = portrait) and, with the rotation, the cache folder it is served from. Add `cw` or `ccw` when the frame hangs the other way round from its panel (the 7.3" panel is 800 × 480, so hung in portrait it is `480x800 cw`; the 13.3" panel is 1200 × 1600 portrait). The server recognises a frame by its IP (give each frame a DHCP reservation) and answers unknown IPs with 403. With no `frame.*` lines there is one `480x800 cw` frame that answers any IP, which is the single-frame setup.
 
 **Photo choice.** Slots are numbered (two per day). The frames of one orientation share one seeded shuffle of that orientation's pool: in each slot, frame *k* of *m* (by name) takes the next position after frame *k − 1*. So two frames never show the same photo in the same slot, nothing repeats until a cycle of the pool has been shown, and a retried wake gets the same photo. With *m* frames a cycle is the largest multiple of *m* that fits in the pool, so up to *m − 1* photos wait for the next cycle. Adding or removing a frame starts a new sequence. There is still no stored state.
 
-**Weekly run safety.** Image files and the indexes are written to a temp file and renamed into place. If one account or space fails (for example a changed password), the run is partial: last week's photos stay in the indexes, nothing is deleted, and the exit code is 1. A complete run that finds zero favourites while the old indexes have photos is treated as an API change, and the old cache is kept. A complete run deletes JPEGs that are no longer in an index, and the size folders of panels no longer configured.
+**Weekly run safety.** Image files and the indexes are written to a temp file and renamed into place. If one account or space fails (for example a changed password), the run is partial: last week's photos stay in the indexes, nothing is deleted, and the exit code is 1. A complete run that finds zero favourites while the old indexes have photos is treated as an API change, and the old cache is kept. A complete run deletes images that are no longer in an index, and the size folders of panels no longer configured.
 
 **Adding a frame.** Add its line to `conf/frame.conf`, give it a DHCP reservation, allow its IP on :8090, run the indexer by hand (it renders only what is missing for a new size), and restart the server. The XL thumbnail is 1280 px on its short side (spike 2: 1280 × 1919 for a 2:3 photo), so a panel up to 1280 px wide in its orientation gets no upscaling.
 
@@ -40,10 +42,9 @@ The binaries land in `out/<module>/nativeLink.dest/out`. Binaries for the NAS co
 
 | What | Where to change it |
 | --- | --- |
-| Spike 2: the exact favourites call, Personal vs Shared Space, IDs across accounts | `favourites.*` / `thumbnail.*` in `conf/frame.conf`; no rebuild needed. Run [scripts/spike-api.sh](scripts/spike-api.sh) on the NAS |
-| Spike 2: whether port 5000 redirects to HTTPS | The indexer says so in its log; needs the sttp curl backend fallback |
-| Spike 3: the offline firmware's settings format (`timeout` name and unit) | [server/src/Settings.scala](server/src/Settings.scala) |
 | Risk 4: crops cutting people out | `crop.mode` (`cover`/`contain`) and `crop.bias` |
+| How photos look on the panel (too flat, too harsh) | `image.saturation` and `image.contrast`; no rebuild needed, but delete the size folder so the indexer renders again |
+| After a DSM update: the favourites call still works (spike 2's call is the default) | `favourites.*` / `thumbnail.*` in `conf/frame.conf`; no rebuild needed. Run [scripts/spike-api.sh](scripts/spike-api.sh) on the NAS |
 | The peer IP the server sees for a frame | `logs/server.log` prints it; it must match the `frame.*` line |
 
 ## Deploy on the DS118
@@ -60,7 +61,7 @@ Follow "DSM setup and security" in the plan. In short:
    - Weekly: `/volume1/frame/bin/frame-indexer /volume1/frame >> /volume1/frame/logs/indexer.log 2>&1`
 
    Run the weekly task once by hand before the first boot-up start.
-5. Point each frame at `http://<nas-ip>:8090/frame/settings.json`. Add a DHCP reservation for each frame, put its IP and size in a `frame.<name>` line in `conf/frame.conf`, and allow :8090 from the frames' IPs only.
+5. Set up each frame in the firmware's Web UI ([paperlesspaper.github.io/paperlesspaper-firmware-offline](https://paperlesspaper.github.io/paperlesspaper-firmware-offline/), Chrome, Bluetooth; press reset once to connect): Wi-Fi, **Download-URL** `http://<nas-ip>:8090/frame/current.bmp`, **Settings-JSON-URL** `http://<nas-ip>:8090/frame/settings.json`, auto rotation off. The Web UI's **Prüfen** cannot read a local `http://` address, so ignore its warning. Add a DHCP reservation for each frame, put its IP, size and rotation in a `frame.<name>` line in `conf/frame.conf`, and allow :8090 from the frames' IPs only.
 
 **Updates:** CI builds the binaries. Upload them with File Station, then stop and start the boot-up task.
 

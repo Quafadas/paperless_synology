@@ -6,7 +6,7 @@ final case class Favourite(space: String, id: Long, cacheKey: String, filename: 
   def key: String = s"${space.take(1)}$id"
 
   /** Cache file name. Includes the cache key, so an edited photo (new cache key) is fetched again. */
-  def file: String = s"${key}_${cacheKey.replaceAll("[^A-Za-z0-9_-]", "-")}.jpg".take(132)
+  def file: String = s"${key}_${cacheKey.replaceAll("[^A-Za-z0-9_-]", "-").take(100)}.bmp"
 
 /** `code` is the DSM API error code, when the failure was an API error. */
 final class SynologyException(msg: String, val code: Option[Int] = None) extends RuntimeException(msg)

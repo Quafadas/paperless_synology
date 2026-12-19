@@ -8,7 +8,8 @@ final case class Config(
     port: Int = 8090,
     apiBase: String = "http://127.0.0.1:5000",
     cropBias: Double = 0.35,
-    jpegQuality: Int = 90,
+    saturation: Double = 1.6, // spike 3: the panel's inks are muted, so photos need a boost
+    contrast: Double = 4.0,
     cropMode: String = "cover",
     spaces: Seq[String] = Seq("shared"), // spike 2: the family hearts photos in Shared Space only
     pageSize: Int = 500,
@@ -70,7 +71,8 @@ object Config:
       port = kv.get("port").map(_.toInt).getOrElse(d.port),
       apiBase = kv.get("api").map(_.stripSuffix("/")).getOrElse(d.apiBase),
       cropBias = kv.get("crop.bias").map(_.toDouble).getOrElse(d.cropBias),
-      jpegQuality = kv.get("jpeg.quality").map(_.toInt).getOrElse(d.jpegQuality),
+      saturation = kv.get("image.saturation").map(_.toDouble).getOrElse(d.saturation),
+      contrast = kv.get("image.contrast").map(_.toDouble).getOrElse(d.contrast),
       cropMode = kv.get("crop.mode").getOrElse(d.cropMode),
       spaces = kv.get("spaces").map(_.split(',').map(_.trim).filter(_.nonEmpty).toSeq).getOrElse(d.spaces),
       pageSize = kv.get("page.size").map(_.toInt).getOrElse(d.pageSize),

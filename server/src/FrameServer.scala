@@ -5,12 +5,12 @@ import java.net.{InetSocketAddress, ServerSocket, Socket}
 import java.nio.charset.StandardCharsets.US_ASCII
 import java.nio.file.{Files, Path}
 
-/** An HTTP response: status line, content type and body bytes. */
-final case class Response(status: Int, reason: String, contentType: String, body: Array[Byte])
+/** An HTTP response: status line, content type, extra headers and body bytes. */
+final case class Response(status: Int, reason: String, contentType: String, body: Array[Byte], headers: Seq[(String, String)] = Nil)
 
 /** Two fixed routes, nothing else. No path from the request is ever used to open a file: the folder
-  * comes from the asking frame's configured panel size, the file name only from the index, and index
-  * names are restricted to `[A-Za-z0-9_-]+.jpg`.
+  * comes from the asking frame's configured size, the file name only from the index, and index
+  * names are restricted to `[A-Za-z0-9_-]+.bmp`.
   *
   * The asking frame is recognised by its IP (`frame.<name>` in `conf/frame.conf`); an unknown IP gets 403.
   *
@@ -27,14 +27,16 @@ final class FrameServer(cacheDir: Path, frames: Seq[FrameSpec] = Frames.Default,
     val (slotDate, _)  = LocalTime.at(epoch + Slots.tol)
     (slotDate, slot, sleep)
 
-  /** @param peer the caller's IP address */
-  def route(method: String, rawPath: String, peer: String): Response =
+  /** @param peer    the caller's IP address
+    * @param headers request headers, names in lower case
+    */
+  def route(method: String, rawPath: String, peer: String, headers: Map[String, String] = Map.empty): Response =
     val path = rawPath.takeWhile(c => c != '?' && c != '#')
     if method != "GET" && method != "HEAD" then text(405, "Method Not Allowed", "method not allowed\n")
     else
       path match
-        case "/frame/settings.json" => forFrame(peer)(settings)
-        case "/frame/current.jpg"   => forFrame(peer)(image)
+        case "/frame/settings.json" => forFrame(peer)(_ => settings(headers.get("if-none-match")))
+        case "/frame/current.bmp"   => forFrame(peer)(image(_, headers.get("if-none-match")))
         case _                      => text(404, "Not Found", "not found\n")
 
   private def forFrame(peer: String)(f: FrameSpec => Response): Response =
@@ -42,40 +44,68 @@ final class FrameServer(cacheDir: Path, frames: Seq[FrameSpec] = Frames.Default,
       case Some(frame) => f(frame)
       case None        => text(403, "Forbidden", "unknown frame: add its IP to conf/frame.conf\n")
 
-  private def settings(frame: FrameSpec): Response =
-    val index           = PhotoIndex.read(cacheDir, frame.orientation)
-    val (_, _, sleep)   = currentSlot()
-    val body            = Settings.render(if index.isEmpty then Settings.RetrySec else sleep)
-    Response(200, "OK", "application/json", body.getBytes(US_ASCII))
+  private def matches(ifNoneMatch: Option[String], etag: String): Boolean =
+    ifNoneMatch.exists(_.split(',').map(_.trim).contains(etag))
 
-  private def image(frame: FrameSpec): Response =
+  /** Fixed, with an ETag: an unchanged file is a 304, so the frame does not rewrite its flash every wake. */
+  private def settings(ifNoneMatch: Option[String]): Response =
+    val headers = Seq("ETag" -> Settings.etag)
+    if matches(ifNoneMatch, Settings.etag) then Response(304, "Not Modified", "application/json", Array.emptyByteArray, headers)
+    else Response(200, "OK", "application/json", Settings.json.getBytes(US_ASCII), headers)
+
+  /** The photo for this frame and slot, with the sleep until the next slot. The ETag is the cache file
+    * name, so a repeat wake in the same slot (button, retry) gets a 304 and the panel is not redrawn.
+    *
+    * `Last-Modified` must always be sent (spike 3, firmware v0.1.41): the firmware treats a 200 as
+    * "not modified" and skips the download when the response has no `Last-Modified` and its own stored
+    * validator is empty, which it is after a URL change or a failed download. It then keeps the old
+    * picture, or an error message, on the panel.
+    */
+  private def image(frame: FrameSpec, ifNoneMatch: Option[String]): Response =
     val index = PhotoIndex.read(cacheDir, frame.orientation)
     if index.isEmpty then text(503, "Service Unavailable", s"no ${frame.orientation.label} photos indexed yet\n")
     else
-      val (date, slot, _) = currentSlot()
-      val (k, m)          = Frames.share(frames, frame)
-      val entry           = index(Pick.pick(date, slot, index.size, k, m))
-      val file            = cacheDir.resolve(frame.sizeDir).resolve(entry.file)
+      val (date, slot, sleep) = currentSlot()
+      val (k, m)              = Frames.share(frames, frame)
+      val entry               = index(Pick.pick(date, slot, index.size, k, m))
+      val file                = cacheDir.resolve(frame.sizeDir).resolve(entry.file)
       if !PhotoIndex.isSafeFile(entry.file) || !Files.isRegularFile(file) then
         text(503, "Service Unavailable", "photo missing from cache\n")
-      else Response(200, "OK", "image/jpeg", Files.readAllBytes(file))
+      else
+        val etag     = s"\"${entry.file}\""
+        val modified = FrameServer.httpDate(Files.getLastModifiedTime(file).toMillis / 1000)
+        val headers  = Seq("ETag" -> etag, "Last-Modified" -> modified, Settings.SleepHeader -> Settings.sleepSeconds(sleep).toString)
+        if matches(ifNoneMatch, etag) then
+          Response(304, "Not Modified", "image/bmp", Array.emptyByteArray, headers)
+        else Response(200, "OK", "image/bmp", Files.readAllBytes(file), headers)
 
   private def text(status: Int, reason: String, body: String): Response =
     Response(status, reason, "text/plain; charset=utf-8", body.getBytes(US_ASCII))
 
-  /** Handles one connection: reads the request head (max 8 KB), writes the response, closes. */
-  def handle(socket: Socket): (String, String, Int) =
+  /** Handles one connection: reads the request head (max 8 KB), writes the response, closes.
+    * Returns the log line: method, path, status, sleep and the frame's own status headers.
+    */
+  def handle(socket: Socket): String =
     val peer = socket.getInetAddress.getHostAddress
     try
       socket.setSoTimeout(5000)
-      val head  = FrameServer.readHead(socket.getInputStream, 8192)
-      val parts = head.linesIterator.nextOption().getOrElse("").split(' ')
+      val head    = FrameServer.readHead(socket.getInputStream, 8192)
+      val lines   = head.linesIterator.toVector
+      val parts   = lines.headOption.getOrElse("").split(' ')
+      val headers = FrameServer.parseHeaders(lines.drop(1))
       val (method, path) = if parts.length >= 2 then (parts(0), parts(1)) else ("", "")
       val resp =
         if parts.length < 2 then text(400, "Bad Request", "bad request\n")
-        else route(method, path, peer)
-      FrameServer.write(socket.getOutputStream, resp, includeBody = method != "HEAD")
-      (method, path, resp.status)
+        else route(method, path, peer, headers)
+      // The firmware hangs up after the headers when it only checks for a redirect (every http://
+      // download starts with one), so a failed send is logged with the request, not as a crash.
+      val sent =
+        try
+          FrameServer.write(socket.getOutputStream, resp, includeBody = method != "HEAD")
+          ""
+        catch case e: java.io.IOException => s" (client hung up: ${e.getMessage})"
+      val sleep = resp.headers.collectFirst { case (Settings.SleepHeader, v) => s" sleep=${v}s" }.getOrElse("")
+      s"${FrameServer.clean(method)} ${FrameServer.clean(path)} ${resp.status}$sleep$sent${FrameServer.telemetry(headers)}"
     finally socket.close()
 
   /** Accepts connections one at a time, forever. */
@@ -84,9 +114,9 @@ final class FrameServer(cacheDir: Path, frames: Seq[FrameSpec] = Frames.Default,
       val s = ss.accept()
       val peer = s.getInetAddress.getHostAddress
       try
-        val (m, p, st) = handle(s)
-        val name       = Frames.byIp(frames, peer).fold("?")(_.name)
-        FrameServer.log(s"$peer ($name) $m $p $st")
+        val line = handle(s)
+        val name = Frames.byIp(frames, peer).fold("?")(_.name)
+        FrameServer.log(s"$peer ($name) $line")
       catch case e: Exception => FrameServer.log(s"$peer error: ${e.getMessage}")
 
 object FrameServer:
@@ -106,13 +136,48 @@ object FrameServer:
         done = sb.endsWith("\r\n\r\n") || sb.endsWith("\n\n")
     sb.toString
 
+  private val Days   = Vector("Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed") // 1970-01-01 was a Thursday
+  private val Months = Vector("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+  /** RFC 7231 date in GMT, e.g. `Thu, 01 Jan 1970 00:00:00 GMT` (no java.time in Scala Native). */
+  def httpDate(epochSec: Long): String =
+    val days = Math.floorDiv(epochSec, 86400L)
+    val secs = Math.floorMod(epochSec, 86400L).toInt
+    // civil-from-days, Howard Hinnant
+    val z   = days + 719468
+    val era = Math.floorDiv(z, 146097L)
+    val doe = z - era * 146097
+    val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    val mp  = (5 * doy + 2) / 153
+    val d   = (doy - (153 * mp + 2) / 5 + 1).toInt
+    val m   = (if mp < 10 then mp + 3 else mp - 9).toInt
+    val y   = (yoe + era * 400 + (if m <= 2 then 1 else 0)).toInt
+    f"${Days(Math.floorMod(days, 7L).toInt)}, $d%02d ${Months(m - 1)} $y%04d ${secs / 3600}%02d:${secs / 60 % 60}%02d:${secs % 60}%02d GMT"
+
+  /** `Name: value` lines to a map with lower-case names. Malformed lines are skipped. */
+  def parseHeaders(lines: Seq[String]): Map[String, String] =
+    lines.flatMap { l =>
+      l.indexOf(':') match
+        case i if i > 0 => Some(l.take(i).trim.toLowerCase -> l.drop(i + 1).trim)
+        case _          => None
+    }.toMap
+
+  /** Printable ASCII only, at most 40 characters: request data goes into the log, so keep it tame. */
+  def clean(s: String): String = s.filter(c => c > ' ' && c < 127).take(40)
+
+  /** The frame's status headers (battery, Wi-Fi, wake reason...) as ` mV=5120 rssi=-59 ...`. */
+  def telemetry(headers: Map[String, String]): String =
+    Settings.Telemetry.flatMap((h, short) => headers.get(h).map(v => s" $short=${clean(v)}")).mkString
+
   def write(out0: OutputStream, r: Response, includeBody: Boolean): Unit =
     val out = new BufferedOutputStream(out0)
     val head =
       s"HTTP/1.0 ${r.status} ${r.reason}\r\n" +
         s"Content-Type: ${r.contentType}\r\n" +
         s"Content-Length: ${r.body.length}\r\n" +
-        "Cache-Control: no-store\r\n" +
+        r.headers.map((k, v) => s"$k: $v\r\n").mkString +
+        "Cache-Control: no-cache\r\n" +
         "Connection: close\r\n\r\n"
     out.write(head.getBytes(US_ASCII))
     if includeBody then out.write(r.body)

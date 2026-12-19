@@ -1,6 +1,6 @@
 # TODO: left to verify
 
-The code is written and the 52 tests pass on macOS. Everything below needs CI, the NAS or the frame. The order follows the plan: retire the risk that could change the design first.
+The code is written and the 76 tests pass on macOS. Everything below needs CI, the NAS or the frame. The order follows the plan: retire the risk that could change the design first.
 
 ## 0. CI
 
@@ -54,23 +54,33 @@ Run `scripts/spike-api.sh <account>` on the NAS over SSH, once per account. Fami
 
 ## 4. Spike 3: the frame (risk 3)
 
-- [ ] Flash the offline firmware with the Chrome Web-UI.
-- [ ] Find the settings format the firmware reads: field name, unit (seconds or minutes), and whether it takes an image URL. Fix it in [server/src/Settings.scala](server/src/Settings.scala) and update the expected JSON in `FrameServerTests`.
-- [ ] Find whether the `timeout` from `settings.json` applies to the current wake or the next one. If it's the next one, `Slots.plan` needs a change.
-- [ ] Portrait orientation: a 480 × 800 JPEG shows upright with the frame hanging in portrait.
-- [ ] `logs/server.log` shows the frame's IP as the DHCP-reserved one, and it matches the `frame.*` line in `conf/frame.conf` (an unknown IP gets 403).
-- [ ] Does the firmware crop, letterbox or reject an image that isn't exactly 480 × 800? Ours always is.
-- [ ] The frame handles a 503 with a 1-hour retry (empty cache) without getting stuck.
-- [ ] Risk 5: check Wi-Fi signal strength in the Web-UI at the mounting spot.
+The firmware is [paperlesspaper-firmware-offline](https://github.com/paperlesspaper/paperlesspaper-firmware-offline); its README and source answered most of the questions.
+
+- [x] Flash the offline firmware with the Chrome Web-UI. v0.1.41, over Bluetooth on 2026-12-19: Web Serial wasn't available in that browser, so there is **no certificate backup**. Going back to the cloud firmware would need paperlesspaper support.
+  - Saving settings over Bluetooth first failed with `InvalidStateError: GATT Service no longer exists`: Chrome on the Mac had cached the cloud firmware's Bluetooth layout. A fresh connection fixed it.
+- [x] Settings format: `timeout` in seconds (60 to 30 days), `downloadUrl` (full URL, at most 128 characters), `autoRotation`, `motionWakeup`. Our `settings.json` is now fixed: `{"timeout":3600,"autoRotation":false,"motionWakeup":false}`. The download URL is set once over Bluetooth.
+- [x] Which wake the sleep applies to: the image response's `X-OpenPaper-Sleep-Seconds` header (60–86400) sets the sleep after **this** wake, on 200 and 304. The server sends `Slots.plan`'s sleep there. `Slots.plan` needs no change.
+- [x] Portrait orientation: the 7.3" panel is **800 × 480**, and the firmware never turns a picture by 90°. With the frame hung in portrait (autoRotation off), an 800 × 480 picture turned **clockwise** shows upright. Config: `frame.<name> = <ip> 480x800 cw`, which is also the default.
+- [x] Size: a 4-bit, top-down BMP of exactly 800 × 480 is shown as it is. Anything else is fitted (scaled down, centred, white bars) and dithered by the frame.
+- [x] Colours: the panel's inks are muted (its white is a light grey, its green nearly black), and the frame's own dithering of a JPEG looks washed out. A BMP dithered by us against the measured colours, after a saturation and contrast boost, looked best. The indexer now does this (`image.saturation`, `image.contrast`).
+- [x] The frame's IP is `<frame-ip>` (needs its DHCP reservation in step 5).
+- [x] With the real `frame-server` (test folder on the Mac, port 8091): the frame gets `settings.json` and `current.bmp`, the photo shows upright, and the log shows its IP plus `mV=… usb=… rssi=… wake=… fw=0.1.41 display=epd7`. The frame's own log (USB serial, `/dev/cu.usbserial-*`, 115200) confirmed: `4-bit BMP detected. Already dithered.`, `Loading Image H: 480 W: 800`, `Server-directed wake in … seconds`.
+- [x] **Firmware bug (v0.1.41), worked around in the server:** a 200 without `Last-Modified` counts as "not modified" whenever the frame's stored validator is empty, which it is after a URL change or a failed download. The frame then skips the download and keeps the old picture or the error text. `current.bmp` now always sends `Last-Modified`. Worth reporting upstream (`(validator == settings.lastModified || lastMod == settings.lastModified)` in `downloadAndSaveFile`).
+- [x] Every `http://` download starts with a GET that only checks for a redirect: the frame reads the headers and hangs up. The server logs it as `(client hung up: …)`, which is harmless.
+- [x] A repeat wake in the same slot (one press of reset) gets a 304 for both `settings.json` and `current.bmp`: no flash write, no redraw, and the sleep header still applies.
+- [x] Recovery: with the server down, the frame showed "download failed" once and retried after 5 minutes. After the `Last-Modified` fix, the next wake replaces the error with the photo.
+- [ ] Reset presses: two quick presses were sometimes counted as one (setup mode, 30 s, then a normal update). Space them about a second apart. Five presses is a factory reset.
+- [ ] Risk 5: Wi-Fi signal at the mounting spot. −58 to −62 dBm at the desk. Once it hangs, the server log shows `rssi=` on every wake.
+- [ ] On battery (`usb=0`): a normal timed wake works. The earlier battery failures were the `Last-Modified` bug, but check the first nights in the server log.
 
 ## 5. Deploy and lock down
 
 - [ ] `frame` shared folder (`bin/ cache/ conf/ logs/`) and a `frame` user with access to that folder only and every app permission set to Deny.
 - [ ] `chmod +x bin/*`, `chmod 600 conf/credentials`, owner `frame`.
-- [ ] Run the indexer once by hand as `frame`. Check the log, `cache/portrait.tsv`, and a few JPEGs in `cache/480x800/`.
+- [ ] Run the indexer once by hand as `frame`. Check the log, `cache/portrait.tsv`, and a few BMPs in `cache/480x800-cw/` (they open in Preview; the colours there are the ideal ones, not the panel's).
 - [ ] Task Scheduler (both tasks run as `frame`, not root): boot-up `frame-server`, weekly `frame-indexer`, both logging to `logs/`.
 - [ ] Reboot the NAS and confirm `frame-server` comes back.
-- [ ] DHCP reservation for the frame, and its `frame.<name> = <ip> 480x800` line in `conf/frame.conf`. Firewall: port 8090 from the frames' IPs only. No UPnP or port forwarding for 8090.
+- [ ] DHCP reservation for the frame (`<frame-ip>`), and its `frame.<name> = <ip> 480x800 cw` line in `conf/frame.conf`. In the Web UI, switch the frame's URLs from the Mac to the NAS: `http://<nas-ip>:8090/frame/current.bmp` and `/frame/settings.json`. Firewall: port 8090 from the frames' IPs only. No UPnP or port forwarding for 8090.
 - [ ] Disable SSH again.
 
 ## 6. Run for a week

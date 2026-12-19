@@ -10,33 +10,54 @@ object Orientation:
   def of(w: Int, h: Int): Option[Orientation] =
     if h > w then Some(Portrait) else if w > h then Some(Landscape) else None
 
-/** One frame on the wall: recognised by its fixed (DHCP-reserved) IP, shown photos rendered at its panel size. */
-final case class FrameSpec(name: String, ip: String, width: Int, height: Int):
+/** How the picture is turned to fit the panel. The firmware never turns a picture by 90 degrees, so a
+  * frame hung the other way round from its panel (a 7.3" 800 x 480 panel hung in portrait) gets its
+  * picture turned before it is sent.
+  */
+enum Rotation(val label: String):
+  case None extends Rotation("")
+  case Cw   extends Rotation("cw")
+  case Ccw  extends Rotation("ccw")
+
+/** One frame on the wall: recognised by its fixed (DHCP-reserved) IP. `width` x `height` is the picture
+  * as seen on the wall; `rotation` turns it to the panel (spike 3: the 7.3" panel is 800 x 480, and
+  * hung in portrait it needs 480x800 turned clockwise).
+  */
+final case class FrameSpec(name: String, ip: String, width: Int, height: Int, rotation: Rotation = Rotation.None):
   def orientation: Orientation = if height > width then Orientation.Portrait else Orientation.Landscape
 
-  /** Cache sub-folder holding the photos rendered for this panel size, e.g. `480x800`. */
-  def sizeDir: String = s"${width}x$height"
+  /** Size of the image file sent to the panel. */
+  def panelSize: (Int, Int) = if rotation == Rotation.None then (width, height) else (height, width)
+
+  /** Cache sub-folder holding the photos rendered for this size and rotation, e.g. `480x800-cw`. */
+  def sizeDir: String = s"${width}x$height" + (if rotation == Rotation.None then "" else s"-${rotation.label}")
 
 /** The frames from `conf/frame.conf`: `frame.<name> = <ip> <width>x<height>`, one line per frame. */
 object Frames:
   /** IP of a frame that answers any caller. Only the default single-frame setup uses it. */
   val AnyIp = "*"
 
-  /** With no `frame.*` lines: one portrait 480 × 800 frame, whatever its IP. */
-  val Default: Vector[FrameSpec] = Vector(FrameSpec("frame", AnyIp, 480, 800))
+  /** With no `frame.*` lines: one 7.3" frame (800 × 480 panel) hung in portrait, whatever its IP. */
+  val Default: Vector[FrameSpec] = Vector(FrameSpec("frame", AnyIp, 480, 800, Rotation.Cw))
 
   val MaxSide = 4096
 
   private val Name    = "^[A-Za-z0-9_-]{1,32}$".r
   private val Size    = "^(\\d{2,4})x(\\d{2,4})$".r
   private val Ipv4    = "^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$".r
-  val SizeDir         = "^\\d{2,4}x\\d{2,4}$".r
+  val SizeDir         = "^\\d{2,4}x\\d{2,4}(-cw|-ccw)?$".r
 
-  /** Parses one `frame.<name>` value: `<ip> <width>x<height>`. */
+  /** Parses one `frame.<name>` value: `<ip> <width>x<height> [cw|ccw]`. */
   def parse(name: String, value: String): FrameSpec =
     def bad(why: String) = throw new IllegalArgumentException(s"frame.$name = $value: $why")
     if !Name.matches(name) then bad("name must be letters, digits, _ or -")
-    value.split("\\s+").filter(_.nonEmpty) match
+    val parts = value.split("\\s+").filter(_.nonEmpty)
+    val rotation = parts.drop(2) match
+      case Array()      => Rotation.None
+      case Array("cw")  => Rotation.Cw
+      case Array("ccw") => Rotation.Ccw
+      case _            => bad("expected <ip> <width>x<height> [cw|ccw], e.g. 192.168.1.40 480x800 cw")
+    parts.take(2) match
       case Array(ip, size) =>
         val okIp = ip == AnyIp || (ip match
           case Ipv4(a, b, c, d) => Seq(a, b, c, d).forall(_.toInt <= 255)
@@ -47,9 +68,9 @@ object Frames:
             val (wi, hi) = (w.toInt, h.toInt)
             if wi < 16 || hi < 16 || wi > MaxSide || hi > MaxSide then bad(s"each side must be 16 to $MaxSide pixels")
             if wi == hi then bad("square panels are not supported (portrait or landscape only)")
-            FrameSpec(name, ip, wi, hi)
+            FrameSpec(name, ip, wi, hi, rotation)
           case _ => bad("expected <width>x<height>, e.g. 480x800")
-      case _ => bad("expected <ip> <width>x<height>, e.g. 192.168.1.40 480x800")
+      case _ => bad("expected <ip> <width>x<height> [cw|ccw], e.g. 192.168.1.40 480x800 cw")
 
   /** Sorted by name; rejects duplicate IPs. */
   def validate(frames: Seq[FrameSpec]): Vector[FrameSpec] =
@@ -69,7 +90,7 @@ object Frames:
     val same = frames.filter(_.orientation == f.orientation).sortBy(_.name)
     (same.indexWhere(_.name == f.name), same.size)
 
-  /** One frame per distinct panel size of orientation `o` (rendering is per size, not per frame). */
+  /** One frame per distinct size and rotation of orientation `o` (rendering is per size, not per frame). */
   def sizes(frames: Seq[FrameSpec], o: Orientation): Vector[FrameSpec] =
     frames.filter(_.orientation == o).distinctBy(_.sizeDir).toVector
 

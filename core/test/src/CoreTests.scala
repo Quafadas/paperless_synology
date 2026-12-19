@@ -105,15 +105,15 @@ object PickTests extends TestSuite:
 object PhotoIndexTests extends TestSuite:
   val tests = Tests {
     test("parse skips junk and unsafe file names") {
-      val text = "# comment\nb\tb.jpg\na\ta.jpg\nbad line\nx\t../etc/passwd\ny\tfoo.png\n"
-      assert(PhotoIndex.parse(text) == Vector(Entry("b", "b.jpg"), Entry("a", "a.jpg")))
+      val text = "# comment\nb\tb.bmp\na\ta.bmp\nbad line\nx\t../etc/passwd\ny\tfoo.png\nz\told.jpg\n"
+      assert(PhotoIndex.parse(text) == Vector(Entry("b", "b.bmp"), Entry("a", "a.bmp")))
     }
     test("writeAtomic then read round-trips, sorted, no temp left, one file per orientation") {
       val dir = Files.createTempDirectory("idx")
-      PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("2", "p_2.jpg"), Entry("1", "p_1.jpg")))
-      assert(PhotoIndex.read(dir, Orientation.Portrait) == Vector(Entry("1", "p_1.jpg"), Entry("2", "p_2.jpg")))
-      PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("3", "p_3.jpg")))
-      assert(PhotoIndex.read(dir, Orientation.Portrait) == Vector(Entry("3", "p_3.jpg")))
+      PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("2", "p_2.bmp"), Entry("1", "p_1.bmp")))
+      assert(PhotoIndex.read(dir, Orientation.Portrait) == Vector(Entry("1", "p_1.bmp"), Entry("2", "p_2.bmp")))
+      PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("3", "p_3.bmp")))
+      assert(PhotoIndex.read(dir, Orientation.Portrait) == Vector(Entry("3", "p_3.bmp")))
       assert(PhotoIndex.read(dir, Orientation.Landscape).isEmpty)
       assert(Files.exists(dir.resolve("portrait.tsv")), !Files.exists(dir.resolve("portrait.tsv.tmp")))
     }
@@ -122,7 +122,7 @@ object PhotoIndexTests extends TestSuite:
     }
     test("writeAtomic rejects unsafe names") {
       val dir = Files.createTempDirectory("idx")
-      val r = scala.util.Try(PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("1", "../x.jpg"))))
+      val r = scala.util.Try(PhotoIndex.writeAtomic(dir, Orientation.Portrait, Seq(Entry("1", "../x.bmp"))))
       assert(r.failed.get.isInstanceOf[IllegalArgumentException])
     }
   }
@@ -132,21 +132,34 @@ object ConfigTests extends TestSuite:
     test("defaults and overrides") {
       val c = Config.parse("port = 9000 # comment\napi=http://127.0.0.1:5000/\ncrop.bias=0.2\nspaces=personal\n")
       assert(c.port == 9000, c.apiBase == "http://127.0.0.1:5000", c.cropBias == 0.2, c.spaces == Seq("personal"))
-      assert(c.jpegQuality == 90, c.cropMode == "cover")
+      assert(c.saturation == 1.6, c.contrast == 4.0, c.cropMode == "cover")
+      val t = Config.parse("image.saturation = 1\nimage.contrast = 0\n")
+      assert(t.saturation == 1.0, t.contrast == 0.0)
     }
     test("favourites call override from DevTools capture") {
       val c = Config.parse("favourites.personal = api=SYNO.Foto.Browse.Item&method=list_with_filter&version=1&favorite=true\n")
       assert(c.favourites("personal").contains("list_with_filter"), c.favourites("shared").contains("FotoTeam"))
       assert(Config.parseParams(c.favourites("personal")).last == ("favorite" -> "true"))
     }
-    test("no frame lines: one portrait 480x800 frame for any IP") {
-      assert(Config.parse("").frames == Vector(FrameSpec("frame", "*", 480, 800)))
+    test("no frame lines: one 7.3\" frame hung in portrait, for any IP") {
+      val f = Config.parse("").frames
+      assert(f == Vector(FrameSpec("frame", "*", 480, 800, Rotation.Cw)))
+      assert(f.head.orientation == Orientation.Portrait, f.head.panelSize == (800, 480), f.head.sizeDir == "480x800-cw")
     }
     test("frames parse, sorted by name") {
       val c = Config.parse("frame.study = 192.168.1.42 1200x1600\nframe.hall = 192.168.1.41 800x480\nframe.kitchen=192.168.1.40  480x800\n")
       assert(c.frames.map(_.name) == Vector("hall", "kitchen", "study"))
       assert(c.frames.head == FrameSpec("hall", "192.168.1.41", 800, 480), c.frames.head.orientation == Orientation.Landscape)
       assert(c.frames(2).sizeDir == "1200x1600", c.frames(2).orientation == Orientation.Portrait)
+    }
+    test("a turned frame: orientation as it hangs, file at panel size, own cache folder") {
+      val c = Config.parse("frame.living = 192.168.1.50 480x800 cw\nframe.hall = 192.168.1.41 480x800 ccw\n")
+      val Seq(hall, living) = c.frames
+      assert(living == FrameSpec("living", "192.168.1.50", 480, 800, Rotation.Cw), hall.rotation == Rotation.Ccw)
+      assert(living.orientation == Orientation.Portrait, living.panelSize == (800, 480))
+      assert(living.sizeDir == "480x800-cw", hall.sizeDir == "480x800-ccw")
+      assert(Frames.sizes(c.frames, Orientation.Portrait).size == 2) // a render per rotation
+      assert(Seq("480x800", "480x800-cw", "800x480-ccw").forall(Frames.SizeDir.matches), !Frames.SizeDir.matches("480x800-up"))
     }
     test("bad frame lines are rejected") {
       for line <- Seq(
@@ -155,6 +168,8 @@ object ConfigTests extends TestSuite:
           "frame.a = host 480x800",            // names are not resolved
           "frame.a = 192.168.1.40 800x800",    // square
           "frame.a = 192.168.1.40 480x9000",   // too big
+          "frame.a = 192.168.1.40 480x800 90", // rotation is cw or ccw
+          "frame.a = 192.168.1.40 480x800 cw x",
           "frame.a/b = 192.168.1.40 480x800",  // name used in logs only, but keep it plain
           "frame.a = 192.168.1.40 480x800\nframe.b = 192.168.1.40 800x480" // shared IP
         )

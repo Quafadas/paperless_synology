@@ -3,10 +3,12 @@
 # Port the frames fetch from (allow it in DSM's firewall from the frames' IPs only).
 port = 8090
 
-# Frames: frame.<name> = <ip> <width>x<height>. The server tells frames apart by IP (DHCP reservation),
-# and the size sets the orientation: taller than wide = portrait. Frames of one orientation never show
-# the same photo in the same slot. With no frame lines: one portrait 480x800 frame answering any IP.
-# frame.living = 192.168.1.40 480x800
+# Frames: frame.<name> = <ip> <width>x<height> [cw|ccw]. The server tells frames apart by IP (DHCP
+# reservation). The size is the picture as it hangs on the wall: taller than wide = portrait. The firmware
+# never turns a picture by 90 degrees, so a frame hung the other way round from its panel needs cw or ccw:
+# the 7.3" panel is 800x480, so hung in portrait it is 480x800 cw (spike 3). Frames of one orientation
+# never show the same photo in the same slot. With no frame lines: one 480x800 cw frame answering any IP.
+# frame.living = 192.168.1.40 480x800 cw
 # frame.study = 192.168.1.42 1200x1600
 # frame.hall  = 192.168.1.41 800x480
 
@@ -17,7 +19,10 @@ api = http://127.0.0.1:5000
 crop.mode = cover
 # For photos taller than the panel: 0 keeps the top, 0.5 centres. Lower = more headroom.
 crop.bias = 0.35
-jpeg.quality = 90
+# Photos are dithered to the panel's six inks, which are muted: boost saturation (1 = unchanged) and
+# contrast (an S-curve, 0 = unchanged) first, or they look washed out (spike 3).
+image.saturation = 1.6
+image.contrast = 4
 
 # Which spaces to read hearts from, and items per API page. The family uses Shared Space only;
 # add `personal` (comma-separated) to read Personal Space hearts too.

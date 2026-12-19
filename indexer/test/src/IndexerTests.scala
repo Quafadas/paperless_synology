@@ -16,6 +16,27 @@ object TestImages:
       rgb(i) = (255 * y / h).toByte; rgb(i + 1) = (255 * x / w).toByte; rgb(i + 2) = 128.toByte
     Images.encodeRgb(rgb, w, h)
 
+  /** Top half one colour, bottom half another, to see where the top of the picture ends up. */
+  def twoTone(w: Int, h: Int, top: (Int, Int, Int), bottom: (Int, Int, Int)): Array[Byte] =
+    val rgb = new Array[Byte](w * h * 3)
+    for y <- 0 until h; x <- 0 until w do
+      val (r, g, b) = if y < h / 2 then top else bottom
+      val i = (y * w + x) * 3
+      rgb(i) = r.toByte; rgb(i + 1) = g.toByte; rgb(i + 2) = b.toByte
+    Images.encodeRgb(rgb, w, h, 100)
+
+  /** Panel colour code (BMP nibble) at (x, y) of a top-down 4-bit BMP. */
+  def code(bmp: Array[Byte], x: Int, y: Int): Int =
+    def le(i: Int) = (0 until 4).map(k => (bmp(i + k) & 0xff) << (8 * k)).sum
+    val (w, _, _, _) = Images.bmpInfo(bmp)
+    val b = bmp(le(10) + y * (((w * 4 + 31) / 32) * 4) + x / 2) & 0xff
+    if x % 2 == 0 then b >> 4 else b & 15
+
+  /** Share of pixels in the rect showing colour code `c` (dithering scatters a few others). */
+  def share(bmp: Array[Byte], c: Int, x0: Int, x1: Int, y0: Int, y1: Int): Double =
+    val hits = for x <- x0 until x1; y <- y0 until y1 yield if code(bmp, x, y) == c then 1 else 0
+    hits.sum.toDouble / hits.size
+
 object HttpClientTests extends TestSuite:
   val tests = Tests {
     test("parseUrl") {
@@ -84,23 +105,44 @@ object ImagesTests extends TestSuite:
     test("size reads JPEG header") {
       assert(Images.size(TestImages.jpeg(96, 128)) == (96, 128))
     }
-    test("render 960x1280 → 480x800 JPEG") {
-      val src = TestImages.jpeg(960, 1280)
-      val out = Images.render(src, Crop.place(960, 1280, "cover", 0.35, 480, 800), 90, 480, 800)
-      assert(out(0) == 0xff.toByte, out(1) == 0xd8.toByte, Images.size(out) == (480, 800))
-      assert(out.length > 5000, out.length < 400000)
+    def render(src: Array[Byte], w: Int, h: Int, rot: Rotation, mode: String = "cover", sat: Double = 1.6, con: Double = 4.0) =
+      val (sw, sh) = Images.size(src)
+      Images.render(src, Crop.place(sw, sh, mode, 0.35, w, h), w, h, sat, con, rot)
+    test("render 960x1280 for a portrait-hung 7.3\" frame → 800x480 4-bit top-down BMP") {
+      val out = render(TestImages.jpeg(960, 1280), 480, 800, Rotation.Cw)
+      assert(Images.bmpInfo(out) == (800, 480, 4, true), out.length == 14 + 40 + 64 + 400 * 480)
+    }
+    test("every pixel is one of the panel's six colour codes") {
+      val out   = render(TestImages.jpeg(200, 120), 200, 120, Rotation.None)
+      val codes = (for x <- 0 until 200; y <- 0 until 120 yield TestImages.code(out, x, y)).toSet
+      assert(codes.subsetOf(Set(0, 1, 2, 3, 5, 6)), codes.size >= 3)
+    }
+    test("rotation puts the top of the picture where the frame hangs it") {
+      // panel red on top, panel blue below: exact palette colours, so no tone change and little dithering
+      val src = TestImages.twoTone(48, 80, (137, 35, 23), (61, 105, 172))
+      val (red, blue) = (3, 1)
+      val none = render(src, 48, 80, Rotation.None, sat = 1, con = 0)
+      val cw   = render(src, 48, 80, Rotation.Cw, sat = 1, con = 0)
+      val ccw  = render(src, 48, 80, Rotation.Ccw, sat = 1, con = 0)
+      assert(Images.bmpInfo(none) == (48, 80, 4, true), Images.bmpInfo(cw) == (80, 48, 4, true))
+      assert(TestImages.share(none, red, 0, 48, 0, 35) > 0.9, TestImages.share(none, blue, 0, 48, 45, 80) > 0.9)
+      // turned clockwise, the top of the picture is on the panel's right
+      assert(TestImages.share(cw, red, 45, 80, 0, 48) > 0.9, TestImages.share(cw, blue, 0, 35, 0, 48) > 0.9)
+      assert(TestImages.share(ccw, red, 0, 35, 0, 48) > 0.9, TestImages.share(ccw, blue, 45, 80, 0, 48) > 0.9)
     }
     test("contain mode") {
-      val out = Images.render(TestImages.jpeg(960, 1280), Crop.place(960, 1280, "contain", 0.5, 480, 800), 90, 480, 800)
-      assert(Images.size(out) == (480, 800))
+      val out = render(TestImages.jpeg(960, 1280), 480, 800, Rotation.None, mode = "contain")
+      assert(Images.bmpInfo(out) == (480, 800, 4, true))
+      assert(TestImages.share(out, 6, 0, 480, 0, 70) == 1.0) // white bars above and below
     }
     test("garbage is rejected") {
       assert(scala.util.Try(Images.size(Array[Byte](1, 2, 3))).isFailure)
-      assert(scala.util.Try(Images.render(Array[Byte](1, 2, 3), Placement(0, 0, 1, 1, 0, 0, 1, 1), 90, 1, 1)).isFailure)
+      assert(scala.util.Try(Images.render(Array[Byte](1, 2, 3), Placement(0, 0, 1, 1, 0, 0, 1, 1), 1, 1, 1, 0, Rotation.None)).isFailure)
+      assert(scala.util.Try(Images.bmpInfo(Array[Byte](1, 2, 3))).isFailure)
     }
     test("bad geometry is rejected, not a crash") {
       val src = TestImages.jpeg(64, 64)
-      assert(scala.util.Try(Images.render(src, Placement(0, 0, 65, 64, 0, 0, 480, 800), 90, 480, 800)).isFailure)
+      assert(scala.util.Try(Images.render(src, Placement(0, 0, 65, 64, 0, 0, 480, 800), 480, 800, 1, 0, Rotation.Cw)).isFailure)
     }
   }
 
@@ -119,7 +161,8 @@ object SynologyApiTests extends TestSuite:
     }
     test("favourite key and file name") {
       val f = Favourite("shared", 12, "12_99", "x.jpg")
-      assert(f.key == "s12", f.file == "s12_12_99.jpg", PhotoIndex.isSafeFile(f.file))
+      assert(f.key == "s12", f.file == "s12_12_99.bmp", PhotoIndex.isSafeFile(f.file))
+      assert(PhotoIndex.isSafeFile(Favourite("shared", 123456789L, "x" * 300, "x.jpg").file))
       assert(PhotoIndex.isSafeFile(Favourite("personal", 1, "../../x", "").file))
     }
     test("API error surfaces the code, and redirects hint at HTTPS") {
@@ -179,12 +222,12 @@ object IndexerEndToEndTests extends TestSuite:
   val conf     = Config(pageSize = 2, spaces = Seq("personal", "shared")) // the fake serves both spaces
   val quiet: String => Unit = _ => ()
 
-  def jpgs(p: Path): Set[String] =
+  def images(p: Path): Set[String] =
     if !Files.isDirectory(p) then Set.empty
-    else Files.list(p).toArray.map(_.asInstanceOf[Path].getFileName.toString).filter(_.endsWith(".jpg")).toSet
+    else Files.list(p).toArray.map(_.asInstanceOf[Path].getFileName.toString).filter(n => n.endsWith(".bmp") || n.endsWith(".jpg")).toSet
 
   def portrait(root: FrameRoot) = PhotoIndex.read(root.cache, Orientation.Portrait)
-  def p480(root: FrameRoot)     = root.cache.resolve("480x800")
+  def p480(root: FrameRoot)     = root.cache.resolve("480x800-cw") // the default frame: 7.3" hung in portrait
 
   val tests = Tests {
     test("merges accounts, dedupes shared items, skips landscape, pages") {
@@ -200,9 +243,9 @@ object IndexerEndToEndTests extends TestSuite:
       val code = new Indexer(root, conf, accounts, new SynologyApi(conf, fake.http), quiet).run()
       val idx  = portrait(root)
       assert(code == 0, idx.map(_.id) == Vector("p1", "p3", "s10", "s11"))
-      assert(jpgs(p480(root)) == idx.map(_.file).toSet, jpgs(root.cache).isEmpty)
+      assert(images(p480(root)) == idx.map(_.file).toSet, images(root.cache).isEmpty)
       assert(!Files.exists(root.cache.resolve("landscape.tsv"))) // no landscape frame configured
-      idx.foreach(e => assert(Images.size(Files.readAllBytes(p480(root).resolve(e.file))) == (480, 800)))
+      idx.foreach(e => assert(Images.bmpInfo(Files.readAllBytes(p480(root).resolve(e.file))) == (800, 480, 4, true)))
       // the shared item hearted by both is fetched once
       assert(fake.calls.count(c => c.get("method").contains("get") && c.get("id").contains("10")) == 1)
 
@@ -214,7 +257,7 @@ object IndexerEndToEndTests extends TestSuite:
       val code2 = new Indexer(root, conf, accounts, new SynologyApi(conf, fake2.http), quiet).run()
       assert(code2 == 0, portrait(root).map(_.id) == Vector("p1", "p4", "s11"))
       assert(fake2.calls.count(_.get("method").contains("get")) == 1)
-      assert(jpgs(p480(root)).size == 3)
+      assert(images(p480(root)).size == 3)
     }
     test("a wrong password keeps last week's photos and deletes nothing") {
       val root = setup()
@@ -222,7 +265,7 @@ object IndexerEndToEndTests extends TestSuite:
       new Indexer(root, conf, accounts, new SynologyApi(conf, FakeSynology(Map("simon" -> "pw1", "anna" -> "pw2"), favs).http), quiet).run()
       val changed = FakeSynology(Map("simon" -> "pw1", "anna" -> "NEW"), favs)
       val code    = new Indexer(root, conf, accounts, new SynologyApi(conf, changed.http), quiet).run()
-      assert(code == 1, portrait(root).map(_.id) == Vector("p1", "p2"), jpgs(p480(root)).size == 2)
+      assert(code == 1, portrait(root).map(_.id) == Vector("p1", "p2"), images(p480(root)).size == 2)
     }
     test("an empty favourites list does not wipe a working cache") {
       val root = setup()
@@ -253,9 +296,11 @@ object IndexerEndToEndTests extends TestSuite:
       val root = setup()
       assert(new Indexer(root, c, accounts.take(1), new SynologyApi(c, fake.http), quiet).run() == 0)
       assert(portrait(root).map(_.id) == Vector("p1"), PhotoIndex.read(root.cache, Orientation.Landscape).map(_.id) == Vector("p2"))
-      def size(dir: String, id: String) = Images.size(Files.readAllBytes(root.cache.resolve(dir).resolve(s"${id}_${id.drop(1)}_1.jpg")))
+      def size(dir: String, id: String) =
+        val (w, h, _, _) = Images.bmpInfo(Files.readAllBytes(root.cache.resolve(dir).resolve(s"${id}_${id.drop(1)}_1.bmp")))
+        (w, h)
       assert(size("480x800", "p1") == (480, 800), size("600x1000", "p1") == (600, 1000), size("800x480", "p2") == (800, 480))
-      assert(jpgs(root.cache.resolve("800x480")).size == 1, jpgs(p480(root)).size == 1) // square photo 3 skipped
+      assert(images(root.cache.resolve("800x480")).size == 1, images(root.cache.resolve("480x800")).size == 1) // square photo 3 skipped
       assert(fake.calls.count(_.get("method").contains("get")) == 3)
     }
     test("a new panel size renders the missing size; a removed one is pruned with the old layout") {
@@ -265,14 +310,17 @@ object IndexerEndToEndTests extends TestSuite:
       // leftovers from the single-frame layout
       Files.write(root.cache.resolve("index.tsv"), "p1\tp1_1_1.jpg\n".getBytes(UTF_8))
       Files.write(root.cache.resolve("p1_1_1.jpg"), Array[Byte](1))
+      Files.createDirectories(root.cache.resolve("480x800")) // JPEG renders from before spike 3
+      Files.write(root.cache.resolve("480x800").resolve("p1_1_1.jpg"), Array[Byte](1))
       Files.createDirectories(root.cache.resolve("keep-me"))
 
       val c2   = conf.copy(frames = Vector(FrameSpec("big", "192.168.1.42", 600, 1000)))
       val fake = FakeSynology(Map("simon" -> "pw1"), favs)
       assert(new Indexer(root, c2, accounts.take(1), new SynologyApi(c2, fake.http), quiet).run() == 0)
       assert(fake.calls.count(_.get("method").contains("get")) == 2) // 600x1000 was missing for both
-      assert(jpgs(root.cache.resolve("600x1000")).size == 2, !Files.exists(p480(root)))
+      assert(images(root.cache.resolve("600x1000")).size == 2, !Files.exists(p480(root)))
       assert(!Files.exists(root.cache.resolve("index.tsv")), !Files.exists(root.cache.resolve("p1_1_1.jpg")))
+      assert(!Files.exists(root.cache.resolve("480x800")))
       assert(Files.isDirectory(root.cache.resolve("keep-me")), portrait(root).size == 2)
 
       // a third run with the same frames fetches nothing

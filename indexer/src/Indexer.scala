@@ -5,8 +5,8 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
 /** The weekly job: lists every account's favourites, sorts them into a portrait and a landscape pool,
-  * renders each photo once per configured panel size of its orientation
-  * (`cache/<width>x<height>/<file>`), then swaps in the new indexes (`cache/<orientation>.tsv`).
+  * renders each photo once per configured frame size of its orientation as a dithered 4-bit BMP
+  * (`cache/<width>x<height>[-cw|-ccw]/<file>`), then swaps in the new indexes (`cache/<orientation>.tsv`).
   * Orientations with no configured frame are skipped, and so are square photos.
   *
   * Failure rules:
@@ -14,7 +14,7 @@ import scala.jdk.CollectionConverters.*
   *     entries they could not re-check, nothing is deleted, exit code 1.
   *   - Zero favourites from a complete run while the old indexes had photos looks like an API change
   *     (risk 6): the old cache is kept, exit code 1.
-  *   - Otherwise the indexes are replaced atomically and unused JPEGs are deleted, exit code 0.
+  *   - Otherwise the indexes are replaced atomically and unused images are deleted, exit code 0.
   */
 final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: SynologyApi, log: String => Unit):
   private val cache  = root.cache
@@ -60,8 +60,9 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
                           skipped += 1
                         case Some(o) =>
                           for s <- sizes(o) if !Files.isRegularFile(target(s, f.file)) do
-                            val p = Crop.place(w, h, conf.cropMode, conf.cropBias, s.width, s.height)
-                            Indexer.writeAtomic(target(s, f.file), Images.render(thumb, p, conf.jpegQuality, s.width, s.height))
+                            val p   = Crop.place(w, h, conf.cropMode, conf.cropBias, s.width, s.height)
+                            val bmp = Images.render(thumb, p, s.width, s.height, conf.saturation, conf.contrast, s.rotation)
+                            Indexer.writeAtomic(target(s, f.file), bmp)
                           found(f.key) = (o, entry)
                           fetched += 1
                     catch
@@ -122,28 +123,29 @@ object Indexer:
     finally stream.close()
 
   /** Deletes what no configured frame uses and returns how many files went:
-    *   - in each `<width>x<height>` folder, `*.jpg` not in `keep(folder)` and stray `*.jpg.tmp`;
-    *     a folder not in `keep` (no frame of that size any more) is emptied and removed;
-    *   - in the cache root, `*.jpg` / `*.jpg.tmp` (pre-multi-frame layout) and `*.tsv` not in `indexes`.
+    *   - in each size folder (`<width>x<height>[-cw|-ccw]`), images (`*.bmp`, and `*.jpg` from before
+    *     spike 3) not in `keep(folder)`, and stray `*.tmp`; a folder not in `keep` (no frame of that
+    *     size any more) is emptied and removed;
+    *   - in the cache root, images and `*.tmp` (pre-multi-frame layout) and `*.tsv` not in `indexes`.
     * Nothing else is touched.
     */
   def prune(cache: Path, keep: Map[String, Set[String]], indexes: Set[String]): Int =
     var removed = 0
-    def isJpg(n: String) = n.endsWith(".jpg") || n.endsWith(".jpg.tmp")
+    def isImage(n: String) = Seq(".bmp", ".jpg", ".bmp.tmp", ".jpg.tmp").exists(n.endsWith)
     for p <- list(cache) do
       val n = p.getFileName.toString
       if Files.isDirectory(p) && Frames.SizeDir.matches(n) then
         val files = keep.getOrElse(n, Set.empty)
         val stale = list(p).filter { f =>
           val fn = f.getFileName.toString
-          Files.isRegularFile(f) && (fn.endsWith(".jpg.tmp") || (fn.endsWith(".jpg") && !files.contains(fn)))
+          Files.isRegularFile(f) && isImage(fn) && !files.contains(fn)
         }
         stale.foreach(Files.delete)
         removed += stale.size
         if !keep.contains(n) && list(p).isEmpty then Files.delete(p)
-      else if Files.isRegularFile(p) && (isJpg(n) || (n.endsWith(".tsv") && !indexes.contains(n))) then
+      else if Files.isRegularFile(p) && (isImage(n) || (n.endsWith(".tsv") && !indexes.contains(n))) then
         Files.delete(p)
-        if isJpg(n) then removed += 1
+        if isImage(n) then removed += 1
     removed
 
   private val usage =
