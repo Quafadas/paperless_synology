@@ -6,6 +6,8 @@ It takes about an hour. Most of that is DSM clicking. Why things are the way the
 
 ## Values for this home
 
+The repository is public, so the addresses are placeholders: `<nas-ip>` and `<frame-ip>` are the fixed addresses the router gives the NAS and the frame (FRITZ!Box: Home Network → Network). Keep the real values in your own notes.
+
 | What | Value |
 | --- | --- |
 | NAS | Synology DS118, `<nas-ip>` |
