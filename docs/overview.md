@@ -21,11 +21,11 @@ flowchart LR
             subgraph frame["/volume1/frame (user: frame)"]
                 conf[/"conf/frame.conf<br/>conf/credentials"/]
                 indexer["frame-indexer<br/>weekly, Sun 03:00"]
-                cache[("cache/<br/>portrait.tsv, landscape.tsv<br/>&lt;w&gt;x&lt;h&gt;[-cw|-ccw]/*.bmp")]
+                cache[("cache/<br/>portrait.tsv, landscape.tsv<br/>WxH-cw or WxH-ccw folders of BMPs")]
                 server["frame-server<br/>:8090, started at boot"]
             end
         end
-        f1["Frame 'living'<br/>7.3&quot; Spectra 6, portrait<br/>480x800 cw"]
+        f1["Frame 'living'<br/>7.3-inch Spectra 6, portrait<br/>480x800 cw"]
         f2["Future frame<br/>e.g. landscape"]
     end
 
@@ -57,7 +57,7 @@ The indexer is a batch job. It never runs at the same time as the frames' fetche
 
 ```mermaid
 flowchart TD
-    start([weekly run]) --> conf[read frame.conf + credentials]
+    start([weekly run]) --> conf["read frame.conf + credentials"]
     conf --> acct{for each account}
     acct --> login[login, with device token if 2FA]
     login --> list[list favourites, paged, per space]
@@ -76,7 +76,7 @@ flowchart TD
     ok -- no --> write[write portrait.tsv / landscape.tsv atomically]
     write --> prune[delete unused BMPs and size folders]
     prune --> exit0([exit 0])
-    ok -- yes --> partial[write merged index, keep last week's entries,<br/>delete nothing]
+    ok -- yes --> partial["write merged index, keep last week's entries,<br/>delete nothing"]
     partial --> exit1([exit 1])
 ```
 
@@ -98,7 +98,7 @@ sequenceDiagram
     S-->>F: 304, or 200 fixed JSON {timeout, autoRotation:false, …} + ETag
     F->>S: GET /frame/current.bmp<br/>If-None-Match + X-OpenPaper-* status headers
     S->>S: log battery, RSSI, wake reason, firmware
-    S->>C: re-read <orientation>.tsv
+    S->>C: re-read the index for its orientation
     alt index missing or empty
         S-->>F: 503 (firmware retries after 5 min, 15 min, then hourly)
     else
@@ -107,7 +107,7 @@ sequenceDiagram
         alt ETag matches file name
             S-->>F: 304 + X-OpenPaper-Sleep-Seconds
         else
-            S->>C: stream cache/<size dir>/<file>
+            S->>C: stream the BMP from its size folder
             S-->>F: 200 image/bmp + ETag + Last-Modified + X-OpenPaper-Sleep-Seconds
         end
     end
