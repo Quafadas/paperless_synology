@@ -1,6 +1,6 @@
 # paperless_synology
 
-Shows hearted family photos from Synology Photos on paperlesspaper e-ink frames, changing at 00:00 and 11:30. Each frame shows a different photo. Today that is one 7.3" frame (800 × 480 panel) hung in portrait; more frames, other sizes and landscape frames are a line each in `conf/frame.conf`. Everything stays on the home network. The design and its reasoning are in [eink-photo-frame-project-plan.md](eink-photo-frame-project-plan.md).
+Shows hearted family photos from Synology Photos on paperlesspaper e-ink frames, changing at 00:00 and 11:30. Each frame shows a different photo. Today that is one 7.3" frame (800 × 480 panel) hung in portrait; more frames, other sizes and landscape frames are a line each in `conf/frame.conf`. Everything stays on the home network. A short overview with diagrams is in [docs/overview.md](docs/overview.md); the design and its reasoning are in [eink-photo-frame-project-plan.md](eink-photo-frame-project-plan.md).
 
 | Binary | Runs | Does |
 | --- | --- | --- |
