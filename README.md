@@ -49,11 +49,23 @@ The binaries land in `out/<module>/nativeLink.dest/out`. Binaries for the NAS co
 
 ## Deploy on the DS118
 
-Follow "DSM setup and security" in the plan. In short:
+For a full step-by-step setup or reinstall (NAS, frame firmware, router, troubleshooting), follow [docs/reinstall.md](docs/reinstall.md). In short:
 
 1. Create the `frame` shared folder with `bin/ cache/ conf/ logs/`, and a non-admin `frame` user with access to that folder only.
 2. Upload `frame-server` and `frame-indexer` to `bin/`. Copy [conf/frame.conf.example](conf/frame.conf.example) to `conf/frame.conf` and [conf/credentials.example](conf/credentials.example) to `conf/credentials`.
-3. Over SSH (temporarily enabled): `chmod +x bin/*`, `chmod 600 conf/credentials`, `chown frame conf/credentials`. For a 2FA account, run `bin/frame-indexer /volume1/frame --device-token <account> <otp>` and add the token as the third column. Then disable SSH again.
+3. Over SSH (temporarily enabled): `chmod +x bin/*`, `chmod 600 conf/credentials`, `chown frame conf/credentials`. For a 2FA account, run `bin/frame-indexer /volume1/frame --device-token <account> <otp>` and add the token as the third column. Run both as `frame` (`sudo -u frame …`). Then disable SSH again.
+
+   Write `conf/credentials` over SSH, not in File Station, and check it before the first run. A password pasted from a password manager can bring line breaks along, and then the indexer stops with `credentials: expected account<TAB>password[<TAB>deviceToken]`:
+
+   ```sh
+   sudo sh -c 'umask 077; touch conf/credentials' && sudo chown frame:users conf/credentials
+   read -s -p "<Account1>'s DSM password: " P1; echo
+   read -s -p "<Account2>'s DSM password: " P2; echo
+   case "$P1$P2" in *[![:print:]]*) echo "control characters in a password, not written";; *)
+     printf '<Account1>\t%s\n<Account2>\t%s\n' "$P1" "$P2" | sudo tee conf/credentials >/dev/null && echo written;; esac
+   unset P1 P2
+   sudo awk -F'\t' '{print NR ": [" $1 "] " NF " columns, password length " length($2)}' conf/credentials
+   ```
 
    `conf/credentials` holds full DSM logins (password plus a device token that skips 2FA), not Photos-only ones. Only non-admin accounts go in it, and `conf/` stays out of Hyper Backup, Snapshot Replication and Cloud Sync. If the indexer log says the device token was revoked or expired (DSM error 404), run `--device-token` again and replace the third column. Until then the frame keeps showing the existing cache.
 4. Set up Task Scheduler, with both tasks running as `frame`:

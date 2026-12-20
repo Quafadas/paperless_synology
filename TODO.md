@@ -75,12 +75,22 @@ The firmware is [paperlesspaper-firmware-offline](https://github.com/paperlesspa
 
 ## 5. Deploy and lock down
 
-- [ ] `frame` shared folder (`bin/ cache/ conf/ logs/`) and a `frame` user with access to that folder only and every app permission set to Deny.
-- [ ] `chmod +x bin/*`, `chmod 600 conf/credentials`, owner `frame`.
-- [ ] Run the indexer once by hand as `frame`. Check the log, `cache/portrait.tsv`, and a few BMPs in `cache/480x800-cw/` (they open in Preview; the colours there are the ideal ones, not the panel's).
-- [ ] Task Scheduler (both tasks run as `frame`, not root): boot-up `frame-server`, weekly `frame-indexer`, both logging to `logs/`.
-- [ ] Reboot the NAS and confirm `frame-server` comes back.
-- [ ] DHCP reservation for the frame (`<frame-ip>`), and its `frame.<name> = <ip> 480x800 cw` line in `conf/frame.conf`. In the Web UI, switch the frame's URLs from the Mac to the NAS: `http://<nas-ip>:8090/frame/current.bmp` and `/frame/settings.json`. Firewall: port 8090 from the frames' IPs only. No UPnP or port forwarding for 8090.
+Deployed 2026-12-19 from CI run 50540365971 (`cb593df`, dynamic build). NAS `<nas-ip>`, frame `<frame-ip>`.
+
+- [x] `frame` shared folder (`bin/ cache/ conf/ logs/`, hidden, no recycle bin) and a `frame` user (group `users` only, Read/Write on `frame` only, every application Deny).
+- [x] `frame` is in no Cloud Sync task.
+- [ ] `frame` is excluded from Hyper Backup and Snapshot Replication too, if either is used.
+- [x] `chmod +x bin/*`; `chown -R frame:users`; `conf/credentials` is `-rw------- frame users`.
+  - Pasting a password from the password manager into `read -s` brought along two CRs and extra text, and the indexer failed with `credentials: expected account<TAB>password[<TAB>deviceToken]`. Check for control characters before writing (README).
+- [x] New device token for `<Account1>` (`--device-token`), stored as the third column. Login with it works.
+- [ ] Revoke the Spike 2 token for `<Account1>`. DSM showed no trusted-device list under Personal → Security; if nothing else works, turning 2FA off and on clears every token (then run `--device-token` again).
+- [x] `conf/frame.conf`: `frame.living = <frame-ip> 480x800 cw` (the first indexer run had no conf file and fell back to the default frame).
+- [x] First indexer run as `frame`: <Account1> 7 + <Account2> 2 hearts, 6 portrait rendered, 2 landscape skipped, 0 failures.
+- [x] Frame's URLs point at the NAS: `http://<nas-ip>:8090/frame/current.bmp` and `/frame/settings.json`. The frame shows a photo from the NAS.
+- [x] Task Scheduler, both as `frame`: boot-up `frame-server` → `logs/server.log`; weekly `frame-indexer` (Sunday 03:00) → `logs/indexer.log`.
+- [ ] Reboot the NAS and confirm `frame-server` comes back (a new `listening on :8090` block in `logs/server.log`).
+- [ ] FRITZ!Box: fixed IPv4 for the NAS (`<nas-ip>`) and the frame (`<frame-ip>`). No port forwarding or UPnP rules to the NAS.
+- [ ] DSM firewall: off for now. If it is turned on later, allow the LAN for DSM services first, then TCP 8090 from `<frame-ip>`, then default deny.
 - [ ] Disable SSH again.
 
 ## 6. Run for a week
