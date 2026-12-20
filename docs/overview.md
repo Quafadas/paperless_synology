@@ -123,3 +123,4 @@ sequenceDiagram
 
 - [README.md](../README.md): build, configuration format and update flow.
 - [reinstall.md](reinstall.md): step-by-step setup or rebuild.
+- [colour.md](colour.md): how photos are toned and dithered for the six-ink panel.
