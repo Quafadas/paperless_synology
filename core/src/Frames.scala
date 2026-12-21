@@ -19,6 +19,18 @@ enum Rotation(val label: String):
   case Cw   extends Rotation("cw")
   case Ccw  extends Rotation("ccw")
 
+/** The e-paper panel, known from the size of the image file it shows (its native raster): the
+  * offline firmware is built per panel and only passes through a BMP of exactly that size. The
+  * ordinal picks the panel's measured palette in `frame_image.c`.
+  */
+enum Panel(val label: String, val width: Int, val height: Int):
+  case Spectra73  extends Panel("7.3in Spectra 6", 800, 480)
+  case Spectra133 extends Panel("13.3in Spectra 6", 1200, 1600)
+
+object Panel:
+  /** The panel for an image file of `w` x `h`; any other size gets the 7.3" palette. */
+  def of(w: Int, h: Int): Panel = values.find(p => p.width == w && p.height == h).getOrElse(Spectra73)
+
 /** One frame on the wall: recognised by its fixed (DHCP-reserved) IP. `width` x `height` is the picture
   * as seen on the wall; `rotation` turns it to the panel (spike 3: the 7.3" panel is 800 x 480, and
   * hung in portrait it needs 480x800 turned clockwise).
@@ -28,6 +40,9 @@ final case class FrameSpec(name: String, ip: String, width: Int, height: Int, ro
 
   /** Size of the image file sent to the panel. */
   def panelSize: (Int, Int) = if rotation == Rotation.None then (width, height) else (height, width)
+
+  /** The panel this frame has (from `panelSize`), which picks the colours the picture is dithered to. */
+  def panel: Panel = Panel.of(panelSize._1, panelSize._2)
 
   /** Cache sub-folder holding the photos rendered for this size and rotation, e.g. `480x800-cw`. */
   def sizeDir: String = s"${width}x$height" + (if rotation == Rotation.None then "" else s"-${rotation.label}")

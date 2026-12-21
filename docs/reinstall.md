@@ -220,10 +220,17 @@ Then add the frame's IP to `conf/frame.conf` if it changed (step 4b), and restar
 
 **Hearted a photo and want it now:** Task Scheduler → `frame-indexer` → **Run**. No server restart is needed: it re-reads the index on every request.
 
-**New binaries:**
-1. Get them from CI (step 1) and upload them to `frame/bin/` with File Station, overwriting the old ones.
-2. Over SSH: `sudo chmod +x bin/*`, then `sudo chown frame:users bin/*`.
-3. Task Scheduler: stop and start `frame-server`.
+**New binaries:** push to `main`, turn SSH on (Control Panel → Terminal & SNMP), then from the Mac:
+
+```sh
+FRAME_NAS=<admin-account>@<nas-ip> scripts/deploy.sh
+```
+
+It waits for the CI run of `origin/main` if it is still going, downloads the dynamic binaries, and uploads them over SSH. On the NAS it checks their SHA-256 and runs each once to prove it loads, before anything in `bin/` changes. Then it keeps the old binaries as `bin/*.prev`, swaps the new ones in, owned by `frame`, and restarts `frame-server` through its Task Scheduler task. It ends with the last lines of `server.log` and `OK: /admin answers`. You type the SSH login once and the sudo password once. Turn SSH off again afterwards.
+
+- A particular CI run: `scripts/deploy.sh --run <run-id>`. The static set: `FRAME_LINK=static`.
+- Something wrong after a deploy: `scripts/deploy.sh --rollback` puts `bin/*.prev` back and restarts the server.
+- By hand, if the script can't be used: get the binaries (step 1), upload them to `frame/bin/` with File Station, then over SSH `sudo chmod +x bin/*` and `sudo chown frame:users bin/*`, and stop and start `frame-server` in Task Scheduler.
 
 **A password changed:** the indexer logs `FAILED <account>: …` and keeps the last run's photos. Rewrite `conf/credentials` (step 4c, plus 4d for 2FA accounts).
 

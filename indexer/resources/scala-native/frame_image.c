@@ -61,17 +61,36 @@ int frame_encode(const unsigned char *rgb, int w, int h, int quality, unsigned c
 // shows a 4-bit, top-down BMP of exactly the panel size as it is: each nibble is a panel colour
 // code. Anything else it dithers itself against ideal colours (#00FF00 green and so on), which
 // looks washed out on this panel (spike 3). So we dither here, against the colours the panel
-// really shows: the measured values from the firmware's Web UI (web/src/profiles/new.json),
+// really shows, one palette per panel (`panel`: 0 = 7.3", 1 = 13.3"; Panel.ordinal in Frames.scala).
+//
+// 7.3" (800 x 480): the measured values from the firmware's Web UI (web/src/profiles/new.json),
 // scaled by its per-channel matrix (1.576, 1.462, 1.380) so the panel's grey-ish white is white.
+//
+// 13.3" (1200 x 1600, the "L"): the Web UI has no profile for it. These are the measured sRGB solid
+// colours from docs.paperlesspaper.de/panels/dke-13-3-inch (black 33,42,57; white 192,192,197;
+// blue 7,87,173; green 78,107,88; red 163,33,44; yellow 207,191,33), scaled per channel by
+// (220/192, 219/192, 210/197) so that its white lands on the 7.3" white above and both panels
+// get the same tone pipeline.
 
 #define FRAME_COLOURS 6
-static const int frame_palette[FRAME_COLOURS][3] = {
-  {  33,  28,  44 },  // black
-  { 220, 219, 210 },  // white
-  {  61, 105, 172 },  // blue
-  {  80,  97,  81 },  // green
-  { 137,  35,  23 },  // red
-  { 232, 193,  68 },  // yellow
+#define FRAME_PANELS 2
+static const int frame_palettes[FRAME_PANELS][FRAME_COLOURS][3] = {
+  { // 7.3"
+    {  33,  28,  44 },  // black
+    { 220, 219, 210 },  // white
+    {  61, 105, 172 },  // blue
+    {  80,  97,  81 },  // green
+    { 137,  35,  23 },  // red
+    { 232, 193,  68 },  // yellow
+  },
+  { // 13.3"
+    {  38,  48,  61 },  // black
+    { 220, 219, 210 },  // white
+    {   8,  99, 184 },  // blue
+    {  89, 122,  94 },  // green
+    { 187,  38,  47 },  // red
+    { 237, 218,  35 },  // yellow
+  },
 };
 // Panel colour code (BMP nibble) for each palette entry above.
 static const unsigned char frame_code[FRAME_COLOURS] = { 0, 6, 1, 2, 3, 5 };
@@ -101,11 +120,11 @@ static void frame_tone(unsigned char *rgb, int n, double saturation, double cont
   }
 }
 
-static int frame_nearest(int r, int g, int b) {
+static int frame_nearest(const int (*pal)[3], int r, int g, int b) {
   int best = 0;
   long best_d = -1;
   for (int k = 0; k < FRAME_COLOURS; k++) {
-    long dr = r - frame_palette[k][0], dg = g - frame_palette[k][1], db = b - frame_palette[k][2];
+    long dr = r - pal[k][0], dg = g - pal[k][1], db = b - pal[k][2];
     long d = dr * dr + dg * dg + db * db;
     if (best_d < 0 || d < best_d) { best_d = d; best = k; }
   }
@@ -113,7 +132,7 @@ static int frame_nearest(int r, int g, int b) {
 }
 
 // Serpentine Floyd-Steinberg onto the palette. Writes one palette index per pixel into `idx`.
-static int frame_dither(const unsigned char *rgb, int w, int h, unsigned char *idx) {
+static int frame_dither(const unsigned char *rgb, int w, int h, const int (*pal)[3], unsigned char *idx) {
   float *err = (float *)calloc((size_t)(w + 2) * 3 * 2, sizeof(float)); // two rows, one pixel margin each side
   if (!err) return 1;
   float *cur = err, *next = err + (size_t)(w + 2) * 3;
@@ -126,10 +145,10 @@ static int frame_dither(const unsigned char *rgb, int w, int h, unsigned char *i
       float *e = cur + (size_t)(x + 1) * 3;
       int v[3];
       for (int c = 0; c < 3; c++) { float f = p[c] + e[c]; v[c] = f < 0 ? 0 : f > 255 ? 255 : (int)(f + 0.5f); }
-      int k = frame_nearest(v[0], v[1], v[2]);
+      int k = frame_nearest(pal, v[0], v[1], v[2]);
       idx[(size_t)y * w + x] = (unsigned char)k;
       for (int c = 0; c < 3; c++) {
-        float q = (float)(v[c] - frame_palette[k][c]);
+        float q = (float)(v[c] - pal[k][c]);
         cur [(size_t)(x + 1 + dir) * 3 + c] += q * 7 / 16;
         next[(size_t)(x + 1 - dir) * 3 + c] += q * 3 / 16;
         next[(size_t)(x + 1) * 3 + c]       += q * 5 / 16;
@@ -187,16 +206,16 @@ static int frame_bmp(const unsigned char *idx, int w, int h, int rotation, unsig
 
 // Decodes `in`, scales source rect (sx,sy,sw,sh) into dest rect (dx,dy,dw,dh) on a white
 // canvas_w x canvas_h canvas (the picture as the frame hangs), adjusts saturation and contrast,
-// dithers it to the panel's colours and returns it as a 4-bit BMP turned by `rotation` (see frame_bmp).
+// dithers it to the colours of panel `panel` (see frame_palettes) and returns it as a 4-bit BMP turned by `rotation` (see frame_bmp).
 // Returns 0 ok, 1 decode failed, 2 bad geometry, 3 resize failed, 4 encode failed, 5 out of memory.
 int frame_render(const unsigned char *in, int in_len,
                  int sx, int sy, int sw, int sh,
                  int dx, int dy, int dw, int dh,
                  int canvas_w, int canvas_h,
-                 double saturation, double contrast, int rotation,
+                 double saturation, double contrast, int rotation, int panel,
                  unsigned char **out, int *out_len) {
   int w, h, comp;
-  if (rotation < 0 || rotation > 2) return 2;
+  if (rotation < 0 || rotation > 2 || panel < 0 || panel >= FRAME_PANELS) return 2;
   unsigned char *src = stbi_load_from_memory(in, in_len, &w, &h, &comp, 3);
   if (!src) return 1;
   if (sx < 0 || sy < 0 || sw <= 0 || sh <= 0 || sx + sw > w || sy + sh > h ||
@@ -219,7 +238,7 @@ int frame_render(const unsigned char *in, int in_len,
   frame_tone(canvas, canvas_w * canvas_h, saturation, contrast);
   unsigned char *idx = (unsigned char *)malloc((size_t)canvas_w * canvas_h);
   if (!idx) { free(canvas); return 5; }
-  int rc = frame_dither(canvas, canvas_w, canvas_h, idx);
+  int rc = frame_dither(canvas, canvas_w, canvas_h, frame_palettes[panel], idx);
   free(canvas);
   if (rc) { free(idx); return 5; }
   rc = frame_bmp(idx, canvas_w, canvas_h, rotation, out, out_len);

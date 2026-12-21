@@ -83,7 +83,7 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
                         case Some(o) =>
                           for s <- sizes(o) if !Files.isRegularFile(target(s, f.file)) do
                             val p   = Crop.place(w, h, conf.cropMode, conf.cropBias, s.width, s.height)
-                            val bmp = Images.render(thumb, p, s.width, s.height, conf.saturation, conf.contrast, s.rotation)
+                            val bmp = Images.render(thumb, p, s.width, s.height, conf.saturation, conf.contrast, s.rotation, s.panel)
                             Indexer.writeAtomic(target(s, f.file), bmp)
                           found(f.key) = (o, entry)
                           fetched += 1
@@ -187,7 +187,7 @@ object Indexer:
             val conf = Config.load(root)
             val accts = Config.loadCredentials(root)
             log(s"frame-indexer starting: ${accts.size} accounts, spaces ${conf.spaces.mkString(",")}, ${conf.apiBase}")
-            log(s"frames: ${conf.frames.map(f => s"${f.name} ${f.sizeDir}").mkString(", ")}")
+            log(s"frames: ${conf.frames.map(f => s"${f.name} ${f.sizeDir} (${f.panel.label})").mkString(", ")}")
             new Indexer(root, conf, accts, new SynologyApi(conf), log).run()
           catch
             case e: Exception =>

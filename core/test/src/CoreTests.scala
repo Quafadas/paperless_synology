@@ -181,6 +181,13 @@ object ConfigTests extends TestSuite:
       assert(Frames.byIp(fs, "192.168.1.99").isEmpty)
       assert(Frames.byIp(fs :+ FrameSpec("c", "*", 480, 800), "192.168.1.99").map(_.name) == Some("c"))
     }
+    test("panel from the image size the frame is sent") {
+      assert(FrameSpec("p", "1.1.1.1", 480, 800, Rotation.Cw).panel == Panel.Spectra73)
+      assert(FrameSpec("p", "1.1.1.1", 800, 480).panel == Panel.Spectra73)
+      assert(FrameSpec("l", "1.1.1.2", 1200, 1600).panel == Panel.Spectra133)      // L hung in portrait
+      assert(FrameSpec("l", "1.1.1.2", 1600, 1200, Rotation.Cw).panel == Panel.Spectra133) // L hung in landscape
+      assert(FrameSpec("x", "1.1.1.3", 600, 448).panel == Panel.Spectra73)        // unknown size: 7.3" colours
+    }
     test("share counts frames of the same orientation only") {
       val fs = Vector(FrameSpec("a", "1.1.1.1", 480, 800), FrameSpec("b", "1.1.1.2", 800, 480), FrameSpec("c", "1.1.1.3", 1200, 1600))
       assert(Frames.share(fs, fs(0)) == (0, 2), Frames.share(fs, fs(2)) == (1, 2), Frames.share(fs, fs(1)) == (0, 1))

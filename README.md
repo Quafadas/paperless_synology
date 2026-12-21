@@ -77,7 +77,7 @@ For a full step-by-step setup or reinstall (NAS, frame firmware, router, trouble
    Run the indexer task once by hand before the first boot-up start.
 5. Set up each frame in the firmware's Web UI ([paperlesspaper.github.io/paperlesspaper-firmware-offline](https://paperlesspaper.github.io/paperlesspaper-firmware-offline/), Chrome, Bluetooth; press reset once to connect): Wi-Fi, **Download-URL** `http://<nas-ip>:8090/frame/current.bmp`, **Settings-JSON-URL** `http://<nas-ip>:8090/frame/settings.json`, auto rotation off. The Web UI's **Prüfen** cannot read a local `http://` address, so ignore its warning. Add a DHCP reservation for each frame, put its IP, size and rotation in a `frame.<name>` line in `conf/frame.conf`, and allow :8090 from the frames' IPs only.
 
-**Updates:** CI builds the binaries. Upload them with File Station, then stop and start the boot-up task.
+**Updates:** after CI has built the push, turn SSH on in DSM and run `FRAME_NAS=<admin-account>@<nas-ip> scripts/deploy.sh` on the Mac. It downloads the CI binaries for `origin/main`, checks they run on the NAS, swaps them in (keeping the old ones as `bin/*.prev`) and restarts `frame-server`. `scripts/deploy.sh --rollback` puts the previous ones back. Details in [docs/reinstall.md](docs/reinstall.md#day-to-day).
 
 ## Third-party code
 

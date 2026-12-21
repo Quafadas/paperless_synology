@@ -54,6 +54,7 @@ indexer/resources/scala-native/
                            #   the measured Spectra 6 palette → 4-bit top-down BMP, turned cw/ccw for the panel
 spike/src/Hello.scala      # spike 1: prints uname-ish info + localtime, serves "ok <time>" on :8090
 .github/workflows/build.yml
+scripts/deploy.sh          # Mac → NAS: CI binaries for origin/main, verify, swap in (keep .prev), restart frame-server; --rollback
 scripts/spike-api.sh       # spike 2: curl login → list favourites (Foto + FotoTeam) → one thumbnail → logout, run on the NAS
 README.md                  # build, deploy (DSM steps from the plan), conf file format, update flow
 ```

@@ -105,12 +105,29 @@ object ImagesTests extends TestSuite:
     test("size reads JPEG header") {
       assert(Images.size(TestImages.jpeg(96, 128)) == (96, 128))
     }
-    def render(src: Array[Byte], w: Int, h: Int, rot: Rotation, mode: String = "cover", sat: Double = 1.6, con: Double = 4.0) =
+    def render(
+        src: Array[Byte], w: Int, h: Int, rot: Rotation, mode: String = "cover", sat: Double = 1.6, con: Double = 4.0,
+        panel: Panel = Panel.Spectra73
+    ) =
       val (sw, sh) = Images.size(src)
-      Images.render(src, Crop.place(sw, sh, mode, 0.35, w, h), w, h, sat, con, rot)
+      Images.render(src, Crop.place(sw, sh, mode, 0.35, w, h), w, h, sat, con, rot, panel)
     test("render 960x1280 for a portrait-hung 7.3\" frame → 800x480 4-bit top-down BMP") {
       val out = render(TestImages.jpeg(960, 1280), 480, 800, Rotation.Cw)
       assert(Images.bmpInfo(out) == (800, 480, 4, true), out.length == 14 + 40 + 64 + 400 * 480)
+    }
+    test("render 960x1280 for a portrait-hung L → 1200x1600 BMP that fits the firmware's image slot") {
+      val out = render(TestImages.jpeg(960, 1280), 1200, 1600, Rotation.None, panel = Panel.Spectra133)
+      assert(Images.bmpInfo(out) == (1200, 1600, 4, true), out.length == 14 + 40 + 64 + 600 * 1600)
+      assert(out.length <= 1200 * 1600 / 2 + 4096) // IMAGE_SLOT_SIZE in the offline firmware
+    }
+    test("each panel is dithered to its own measured colours") {
+      // the L's measured green: solid green on the L, but not on the 7.3" (its green is darker)
+      val src  = TestImages.twoTone(48, 80, (89, 122, 94), (89, 122, 94))
+      val l    = render(src, 48, 80, Rotation.None, sat = 1, con = 0, panel = Panel.Spectra133)
+      val s73  = render(src, 48, 80, Rotation.None, sat = 1, con = 0, panel = Panel.Spectra73)
+      val green = 2
+      assert(TestImages.share(l, green, 0, 48, 0, 80) > 0.9, TestImages.share(s73, green, 0, 48, 0, 80) < TestImages.share(l, green, 0, 48, 0, 80))
+      assert(!l.sameElements(s73))
     }
     test("every pixel is one of the panel's six colour codes") {
       val out   = render(TestImages.jpeg(200, 120), 200, 120, Rotation.None)
@@ -137,12 +154,12 @@ object ImagesTests extends TestSuite:
     }
     test("garbage is rejected") {
       assert(scala.util.Try(Images.size(Array[Byte](1, 2, 3))).isFailure)
-      assert(scala.util.Try(Images.render(Array[Byte](1, 2, 3), Placement(0, 0, 1, 1, 0, 0, 1, 1), 1, 1, 1, 0, Rotation.None)).isFailure)
+      assert(scala.util.Try(Images.render(Array[Byte](1, 2, 3), Placement(0, 0, 1, 1, 0, 0, 1, 1), 1, 1, 1, 0, Rotation.None, Panel.Spectra73)).isFailure)
       assert(scala.util.Try(Images.bmpInfo(Array[Byte](1, 2, 3))).isFailure)
     }
     test("bad geometry is rejected, not a crash") {
       val src = TestImages.jpeg(64, 64)
-      assert(scala.util.Try(Images.render(src, Placement(0, 0, 65, 64, 0, 0, 480, 800), 480, 800, 1, 0, Rotation.Cw)).isFailure)
+      assert(scala.util.Try(Images.render(src, Placement(0, 0, 65, 64, 0, 0, 480, 800), 480, 800, 1, 0, Rotation.Cw, Panel.Spectra73)).isFailure)
     }
   }
 
