@@ -4,10 +4,11 @@ import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
-/** The weekly job: lists every account's favourites, sorts them into a portrait and a landscape pool,
+/** The daily job: lists every account's favourites, sorts them into a portrait and a landscape pool,
   * renders each photo once per configured frame size of its orientation as a dithered 4-bit BMP
   * (`cache/<width>x<height>[-cw|-ccw]/<file>`), then swaps in the new indexes (`cache/<orientation>.tsv`).
-  * Orientations with no configured frame are skipped, and so are square photos.
+  * Orientations with no configured frame are skipped, and so are square photos. Skipped favourites are
+  * remembered in `cache/skipped.tsv`, so a run with nothing newly hearted downloads nothing.
   *
   * Failure rules:
   *   - Anything failing for one account or space makes the run partial: the new indexes keep the old
@@ -21,7 +22,17 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
   private val active = Frames.orientations(conf.frames)
   private val sizes  = active.map(o => o -> Frames.sizes(conf.frames, o)).toMap
 
-  final case class Result(pools: Map[Orientation, Vector[Entry]], failures: Vector[String], fetched: Int, skipped: Int)
+  /** @param skippedFiles favourites no frame can show, by file name → kind (for `cache/skipped.tsv`)
+    * @param known        how many of the skipped ones came from `skipped.tsv`, without a download
+    */
+  final case class Result(
+      pools: Map[Orientation, Vector[Entry]],
+      failures: Vector[String],
+      fetched: Int,
+      skipped: Int,
+      skippedFiles: Map[String, String] = Map.empty,
+      known: Int = 0
+  )
 
   private def target(size: FrameSpec, file: String): Path = cache.resolve(size.sizeDir).resolve(file)
 
@@ -37,6 +48,11 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
     val rejected = mutable.Set.empty[String]
     var fetched  = 0
     var skipped  = 0
+    var known    = 0
+    // Photos earlier runs fetched and could not use: skipped again without a download, unless a frame
+    // of their orientation has been added since.
+    val wasSkipped   = Skipped.read(cache).filter((_, k) => !active.exists(_.label == k))
+    val skippedFiles = mutable.Map.empty[String, String]
 
     for a <- accounts do
       try
@@ -50,6 +66,11 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
                 val entry = Entry(f.key, f.file)
                 active.find(cachedIn(_, f.file)) match
                   case Some(o) => found(f.key) = (o, entry)
+                  case None if wasSkipped.contains(f.file) =>
+                    rejected += f.key
+                    skippedFiles(f.file) = wasSkipped(f.file)
+                    skipped += 1
+                    known += 1
                   case None =>
                     try
                       val thumb  = api.thumbnail(sid, f)
@@ -57,6 +78,7 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
                       Orientation.of(w, h).filter(active.contains) match
                         case None =>
                           rejected += f.key
+                          skippedFiles(f.file) = Skipped.kind(w, h)
                           skipped += 1
                         case Some(o) =>
                           for s <- sizes(o) if !Files.isRegularFile(target(s, f.file)) do
@@ -75,7 +97,7 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
       catch case e: Exception => failures += s"${a.name}: ${e.getMessage}"
 
     val pools = active.map(o => o -> found.values.collect { case (`o`, e) => e }.toVector).toMap
-    Result(pools, failures.result(), fetched, skipped)
+    Result(pools, failures.result(), fetched, skipped, skippedFiles.toMap, known)
 
   /** Runs the job and returns the process exit code. */
   def run(): Int =
@@ -83,23 +105,26 @@ final class Indexer(root: FrameRoot, conf: Config, accounts: Seq[Account], api: 
     val r   = collect()
     r.failures.foreach(f => log(s"FAILED $f"))
     val counts = active.map(o => s"${r.pools(o).size} ${o.label}").mkString(", ")
-    log(s"$counts favourites (${r.fetched} new, ${r.skipped} skipped: no frame for their orientation), ${r.failures.size} failures")
+    log(s"$counts favourites (${r.fetched} new, ${r.skipped} skipped: no frame for their orientation, ${r.known} of them known from earlier runs), ${r.failures.size} failures")
 
     if r.failures.isEmpty && r.pools.values.forall(_.isEmpty) && old.values.exists(_.nonEmpty) then
       log(s"no favourites found but the old indexes have photos: keeping the old cache (API change? see risk 6)")
       1
     else if r.failures.nonEmpty then
+      // Keep what we knew: an account that failed this time still has its skipped photos next time.
+      Skipped.writeAtomic(cache, Skipped.read(cache) ++ r.skippedFiles)
       for o <- active do
         val keys   = r.pools(o).map(_.id).toSet
         val kept   = old(o).filter(e => !keys.contains(e.id) && cachedIn(o, e.file))
         val merged = r.pools(o) ++ kept
         if merged.nonEmpty then PhotoIndex.writeAtomic(cache, o, merged)
-        log(s"partial run: ${o.label} index has ${merged.size} photos (${kept.size} kept from last week), nothing deleted")
+        log(s"partial run: ${o.label} index has ${merged.size} photos (${kept.size} kept from the last run), nothing deleted")
       1
     else
       for o <- active do PhotoIndex.writeAtomic(cache, o, r.pools(o))
+      Skipped.writeAtomic(cache, r.skippedFiles)
       val keep    = sizes.flatMap((o, ss) => ss.map(_.sizeDir -> r.pools(o).map(_.file).toSet)).toMap
-      val removed = Indexer.prune(cache, keep, active.map(PhotoIndex.fileName).toSet)
+      val removed = Indexer.prune(cache, keep, active.map(PhotoIndex.fileName).toSet + Skipped.FileName)
       log(s"indexes replaced: $counts photos, $removed old files removed")
       for o <- active do
         val m = conf.frames.count(_.orientation == o)
@@ -149,7 +174,7 @@ object Indexer:
     removed
 
   private val usage =
-    """usage: frame-indexer <frame-folder>                              weekly run
+    """usage: frame-indexer <frame-folder>                              daily run
       |       frame-indexer <frame-folder> --device-token <account> <otp>  one-off 2FA setup: prints a device token
       |""".stripMargin
 

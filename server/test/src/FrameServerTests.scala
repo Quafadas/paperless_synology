@@ -131,6 +131,25 @@ object FrameServerTests extends TestSuite:
       assert(s.route("GET", "/frame/settings.json", "192.168.1.99").status == 403)
       assert(s.route("GET", "/frame/settings.json", "::ffff:192.168.1.40").status == 200)
     }
+    test("admin page: photo counts, skipped photos, each frame's photo; open to any LAN IP") {
+      val dir = cacheWith(6, sizes = Seq("480x800-cw", "1200x1600"))
+      Skipped.writeAtomic(dir, Map("a_1.bmp" -> "landscape", "b_1.bmp" -> "landscape", "c_1.bmp" -> "square"))
+      val two = three.filter(_.orientation == Orientation.Portrait)
+      val r   = new FrameServer(dir, two, () => localEpoch(15, 0)).route("GET", "/admin", "192.168.1.99")
+      val html = new String(r.body, "UTF-8")
+      assert(r.status == 200, r.contentType.startsWith("text/html"))
+      assert(html.contains("<td>portrait</td><td class=n>6</td>"), !html.contains("<td>landscape</td>"))
+      assert(html.contains("2 landscape, 1 square"))
+      assert(html.contains("<td>kitchen</td>"), html.contains("<td>study</td>"), html.contains(".bmp</td>"))
+      assert(html.contains(" 00:00. A frame picks up")) // at 15:00 the next slot is midnight
+    }
+    test("admin page with an empty cache and a landscape frame") {
+      val dir  = Files.createTempDirectory("cache")
+      Skipped.writeAtomic(dir, Map("a_1.bmp" -> "landscape"))
+      val html = str(new FrameServer(dir, three).route("GET", "/admin", lan))
+      assert(html.contains("never (run the indexer)"), html.contains("<em>no photos</em>"))
+      assert(!html.contains("Hearted but not shown")) // a landscape frame exists, so they come back next run
+    }
     test("over a real socket") {
       val ss = new ServerSocket()
       ss.bind(new InetSocketAddress("127.0.0.1", 0))

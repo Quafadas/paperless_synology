@@ -108,7 +108,7 @@ sudo ls -l conf/credentials
 
 Replace `<Account1>` and `<Account2>` with the exact DSM login names, capitals included. You should see `written`, each account with `2 columns` and the right password length, and `-rw------- … frame users`.
 
-**4d. Device token, for each account with 2FA.** The weekly run can't answer a 2FA prompt, so it uses a device token instead.
+**4d. Device token, for each account with 2FA.** The daily run can't answer a 2FA prompt, so it uses a device token instead.
 
 1. Open the authenticator app and run this straight away (the code is 6 digits and lasts about 30 s):
    ```sh
@@ -154,7 +154,7 @@ Control Panel → Task Scheduler. **Both tasks run as `frame`, not root.**
 | Task | Type | Trigger | Run command |
 | --- | --- | --- | --- |
 | `frame-server` | Triggered Task → User-defined script | Boot-up | `/volume1/frame/bin/frame-server /volume1/frame >> /volume1/frame/logs/server.log 2>&1` |
-| `frame-indexer` | Scheduled Task → User-defined script | Weekly, Sunday 03:00 | `/volume1/frame/bin/frame-indexer /volume1/frame >> /volume1/frame/logs/indexer.log 2>&1` |
+| `frame-indexer` | Scheduled Task → User-defined script | Daily, 23:00 | `/volume1/frame/bin/frame-indexer /volume1/frame >> /volume1/frame/logs/indexer.log 2>&1` |
 
 For `frame-indexer`, tick **Send run details only when the script terminates abnormally** if DSM email is set up. A partial run (for example after a password change) exits with 1.
 
@@ -164,6 +164,8 @@ Select `frame-server` → **Run** to start it now, then check:
 sudo tail -3 /volume1/frame/logs/server.log        # "frame-server listening on :8090", "N portrait photos", "frame living: …"
 ps aux | grep '[f]rame-server'                     # one process, user frame
 ```
+
+From any computer on the LAN, `http://<nas-ip>:8090/admin` shows the photo counts and each frame's photo for this slot.
 
 ## 7. The frame
 
@@ -214,14 +216,16 @@ Then add the frame's IP to `conf/frame.conf` if it changed (step 4b), and restar
 - `mV=` is the battery, in millivolts. Below 4000 mV, the frame stops updating to protect the batteries.
 - `rssi=` is the Wi-Fi signal in dBm. −60 is good; below about −80, wakes start to fail.
 
-**After the weekly run**, `logs/indexer.log` should end with `0 failures` and `indexes replaced`.
+**After the daily run** (23:00), `logs/indexer.log` should end with `0 failures` and `indexes replaced`. Photos hearted during the day join the pool before the 00:00 change. The `/admin` page shows the pool sizes and when the index was last written.
+
+**Hearted a photo and want it now:** Task Scheduler → `frame-indexer` → **Run**. No server restart is needed: it re-reads the index on every request.
 
 **New binaries:**
 1. Get them from CI (step 1) and upload them to `frame/bin/` with File Station, overwriting the old ones.
 2. Over SSH: `sudo chmod +x bin/*`, then `sudo chown frame:users bin/*`.
 3. Task Scheduler: stop and start `frame-server`.
 
-**A password changed:** the indexer logs `FAILED <account>: …` and keeps last week's photos. Rewrite `conf/credentials` (step 4c, plus 4d for 2FA accounts).
+**A password changed:** the indexer logs `FAILED <account>: …` and keeps the last run's photos. Rewrite `conf/credentials` (step 4c, plus 4d for 2FA accounts).
 
 **"device token was revoked" (DSM error 404):** run step 4d again for that account.
 

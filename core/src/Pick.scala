@@ -10,7 +10,7 @@ package frame
   * never straddles two permutations. Hence frames never show the same photo in the same slot (while
   * n >= m), and nothing repeats within a cycle. With one frame a cycle is the whole pool; with more,
   * up to m - 1 photos sit a cycle out and the next permutation brings them back. The cycle restarts
-  * when the weekly index changes size, or a frame is added or removed.
+  * when the index changes size, or a frame is added or removed.
   */
 object Pick:
   /** Consecutive slot number: two per day. */

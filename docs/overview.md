@@ -6,7 +6,7 @@ Two small Scala Native binaries run on the NAS (a DS118: 1 GB RAM, so no JVM and
 
 | Process | Runs | Job |
 |---|---|---|
-| `frame-indexer` | weekly (Task Scheduler, Sunday 03:00) | Fetches the favourites and renders a panel-ready BMP of each one, for every frame size. |
+| `frame-indexer` | daily (Task Scheduler, 23:00) | Fetches the favourites and renders a panel-ready BMP of each one, for every frame size. |
 | `frame-server` | always (started at boot) | Answers the frames' wake-ups with settings and today's picture. |
 
 The frames run the offline firmware (paperlesspaper-firmware-offline v0.1.41). Each frame wakes up, asks the server for its picture over HTTP, shows it, and sleeps until the next change.
@@ -20,7 +20,7 @@ flowchart LR
             photos[("Synology Photos<br/>favourites (hearts)")]
             subgraph frame["/volume1/frame (user: frame)"]
                 conf[/"conf/frame.conf<br/>conf/credentials"/]
-                indexer["frame-indexer<br/>weekly, Sun 03:00"]
+                indexer["frame-indexer<br/>daily, 23:00"]
                 cache[("cache/<br/>portrait.tsv, landscape.tsv<br/>WxH-cw or WxH-ccw folders of BMPs")]
                 server["frame-server<br/>:8090, started at boot"]
             end
@@ -57,7 +57,7 @@ The indexer is a batch job. It never runs at the same time as the frames' fetche
 
 ```mermaid
 flowchart TD
-    start([weekly run]) --> conf["read frame.conf + credentials"]
+    start([daily run]) --> conf["read frame.conf + credentials"]
     conf --> acct{for each account}
     acct --> login[login, with device token if 2FA]
     login --> list[list favourites, paged, per space]
@@ -76,7 +76,7 @@ flowchart TD
     ok -- no --> write[write portrait.tsv / landscape.tsv atomically]
     write --> prune[delete unused BMPs and size folders]
     prune --> exit0([exit 0])
-    ok -- yes --> partial["write merged index, keep last week's entries,<br/>delete nothing"]
+    ok -- yes --> partial["write merged index, keep the last run's entries,<br/>delete nothing"]
     partial --> exit1([exit 1])
 ```
 
@@ -84,7 +84,7 @@ If no favourites come back but the old indexes have photos, the indexer keeps th
 
 ## Server
 
-The server keeps no state and decodes no images. It handles one request at a time, on two fixed routes. It never builds a file path from the request.
+The server keeps no state and decodes no images. It handles one request at a time, on three fixed routes: the two the frames use, and a read-only `/admin` status page for anyone on the LAN. It never builds a file path from the request.
 
 ```mermaid
 sequenceDiagram

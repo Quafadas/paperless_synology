@@ -4,8 +4,8 @@ Shows hearted family photos from Synology Photos on paperlesspaper e-ink frames,
 
 | Binary | Runs | Does |
 | --- | --- | --- |
-| `frame-indexer` | weekly (Task Scheduler) | Logs in as each family account, lists favourites, fetches XL thumbnails, sorts them into portrait and landscape pools (only orientations some frame uses), renders one dithered 4-bit BMP per configured frame size into `cache/<w>x<h>[-cw\|-ccw]/`, and writes `cache/portrait.tsv` / `cache/landscape.tsv` |
-| `frame-server` | always (boot-up task) | Serves `/frame/settings.json` (fixed settings) and `/frame/current.bmp` (with the sleep until the next slot) on :8090, recognising each frame by its IP |
+| `frame-indexer` | daily at 23:00 (Task Scheduler) | Logs in as each family account, lists favourites, fetches XL thumbnails, sorts them into portrait and landscape pools (only orientations some frame uses), renders one dithered 4-bit BMP per configured frame size into `cache/<w>x<h>[-cw\|-ccw]/`, and writes `cache/portrait.tsv` / `cache/landscape.tsv`. Favourites no frame can show (wrong orientation, square) go in `cache/skipped.tsv`, so they are not downloaded again |
+| `frame-server` | always (boot-up task) | Serves `/frame/settings.json` (fixed settings) and `/frame/current.bmp` (with the sleep until the next slot) on :8090, recognising each frame by its IP, plus a read-only status page at `/admin` |
 | `frame-spike` | once | Spike 1: proves a Scala Native binary runs on the DS118 |
 
 ## Build and test
@@ -25,8 +25,8 @@ The binaries land in `out/<module>/nativeLink.dest/out`. Binaries for the NAS co
 ## Code map
 
 - [core/src](core/src): `Slots` (slot plan), `Pick` (which photo a frame shows in a slot), `PhotoIndex` (index format, atomic write), `Frames` (frame list, orientation, lookup by IP), `Config`, `LocalTime` (libc `localtime_r`).
-- [server/src](server/src): `FrameServer` (two fixed routes) and `Settings` (what the firmware reads: settings JSON, sleep header, status headers).
-- [indexer/src](indexer/src): `HttpClient` (HTTP/1.0 over a socket), `SynologyApi`, `Crop`, `Images` + [frame_image.c](indexer/resources/scala-native/frame_image.c) (vendored stb), `Indexer` (the weekly job).
+- [server/src](server/src): `FrameServer` (three fixed routes), `Admin` (the `/admin` status page) and `Settings` (what the firmware reads: settings JSON, sleep header, status headers).
+- [indexer/src](indexer/src): `HttpClient` (HTTP/1.0 over a socket), `SynologyApi`, `Crop`, `Images` + [frame_image.c](indexer/resources/scala-native/frame_image.c) (vendored stb), `Indexer` (the daily job).
 
 **Images (spike 3).** The 7.3" panel is a 6-colour Spectra 6 e-paper with muted inks: its white is a light grey and its green is nearly black. The offline firmware shows a 4-bit, top-down BMP of exactly the panel size without touching it, and dithers anything else itself against ideal colours, which looks washed out. So the indexer boosts saturation and contrast (`image.saturation`, `image.contrast`), dithers against the panel's measured colours, and writes that BMP (about 190 KB for 800 × 480). The firmware never turns a picture by 90°, so a portrait-hung 7.3" frame is configured `480x800 cw` and the indexer turns the picture for it.
 
@@ -34,7 +34,9 @@ The binaries land in `out/<module>/nativeLink.dest/out`. Binaries for the NAS co
 
 **Photo choice.** Slots are numbered (two per day). The frames of one orientation share one seeded shuffle of that orientation's pool: in each slot, frame *k* of *m* (by name) takes the next position after frame *k − 1*. So two frames never show the same photo in the same slot, nothing repeats until a cycle of the pool has been shown, and a retried wake gets the same photo. With *m* frames a cycle is the largest multiple of *m* that fits in the pool, so up to *m − 1* photos wait for the next cycle. Adding or removing a frame starts a new sequence. There is still no stored state.
 
-**Weekly run safety.** Image files and the indexes are written to a temp file and renamed into place. If one account or space fails (for example a changed password), the run is partial: last week's photos stay in the indexes, nothing is deleted, and the exit code is 1. A complete run that finds zero favourites while the old indexes have photos is treated as an API change, and the old cache is kept. A complete run deletes images that are no longer in an index, and the size folders of panels no longer configured.
+**Indexer run safety.** Image files and the indexes are written to a temp file and renamed into place. If one account or space fails (for example a changed password), the run is partial: the last run's photos stay in the indexes, nothing is deleted, and the exit code is 1. A complete run that finds zero favourites while the old indexes have photos is treated as an API change, and the old cache is kept. A complete run deletes images that are no longer in an index, and the size folders of panels no longer configured.
+
+**Status page.** `http://<nas-ip>:8090/admin` shows how many photos each pool has, when the indexer last wrote it, how many hearted photos are skipped (no frame of their orientation, or square), and the photo each frame gets this slot. Anyone on the LAN can open it. It only reads the cache.
 
 **Adding a frame.** Add its line to `conf/frame.conf`, give it a DHCP reservation, allow its IP on :8090, run the indexer by hand (it renders only what is missing for a new size), and restart the server. The XL thumbnail is 1280 px on its short side (spike 2: 1280 × 1919 for a 2:3 photo), so a panel up to 1280 px wide in its orientation gets no upscaling.
 
@@ -70,9 +72,9 @@ For a full step-by-step setup or reinstall (NAS, frame firmware, router, trouble
    `conf/credentials` holds full DSM logins (password plus a device token that skips 2FA), not Photos-only ones. Only non-admin accounts go in it, and `conf/` stays out of Hyper Backup, Snapshot Replication and Cloud Sync. If the indexer log says the device token was revoked or expired (DSM error 404), run `--device-token` again and replace the third column. Until then the frame keeps showing the existing cache.
 4. Set up Task Scheduler, with both tasks running as `frame`:
    - Boot-up: `/volume1/frame/bin/frame-server /volume1/frame >> /volume1/frame/logs/server.log 2>&1`
-   - Weekly: `/volume1/frame/bin/frame-indexer /volume1/frame >> /volume1/frame/logs/indexer.log 2>&1`
+   - Daily at 23:00: `/volume1/frame/bin/frame-indexer /volume1/frame >> /volume1/frame/logs/indexer.log 2>&1`
 
-   Run the weekly task once by hand before the first boot-up start.
+   Run the indexer task once by hand before the first boot-up start.
 5. Set up each frame in the firmware's Web UI ([paperlesspaper.github.io/paperlesspaper-firmware-offline](https://paperlesspaper.github.io/paperlesspaper-firmware-offline/), Chrome, Bluetooth; press reset once to connect): Wi-Fi, **Download-URL** `http://<nas-ip>:8090/frame/current.bmp`, **Settings-JSON-URL** `http://<nas-ip>:8090/frame/settings.json`, auto rotation off. The Web UI's **Prüfen** cannot read a local `http://` address, so ignore its warning. Add a DHCP reservation for each frame, put its IP, size and rotation in a `frame.<name>` line in `conf/frame.conf`, and allow :8090 from the frames' IPs only.
 
 **Updates:** CI builds the binaries. Upload them with File Station, then stop and start the boot-up task.

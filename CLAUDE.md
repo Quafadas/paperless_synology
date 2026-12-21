@@ -16,8 +16,8 @@ paperlesspaper frames show hearted family photos from the Synology DS118, a diff
 
 ## Key design points
 
-- **Server:** no state, no image decode, never builds a path from the request. The asking frame is found by its peer IP (unknown IP → 403). The index for the frame's orientation is re-read on each request (tiny, and picks up the weekly rename without a restart). `settings.json` is fixed (`timeout` fallback, `autoRotation:false`), with an ETag so the frame gets a 304 and does not rewrite its flash. `current.bmp` streams `cache/<frame's size dir>/<file>` from `Pick`, with `X-OpenPaper-Sleep-Seconds` from `Slots.plan` (the firmware applies it to this wake) the file name as ETag (304 on a repeat), and always a `Last-Modified` (firmware v0.1.41 skips a 200 without one when its stored validator is empty, e.g. after a URL change or a failed download). It logs the frame's `X-OpenPaper-*` status headers (battery, RSSI, wake reason). If the index is missing or empty, return 503 (the firmware retries after 5 min, 15 min, then hourly).
-- **Cache:** `cache/portrait.tsv` and `cache/landscape.tsv` (pools, one per orientation that has a frame), and `cache/<w>x<h>[-cw|-ccw]/<file>.bmp` (one render per configured size and rotation).
+- **Server:** no state, no image decode, never builds a path from the request. The asking frame is found by its peer IP (unknown IP → 403). The index for the frame's orientation is re-read on each request (tiny, and picks up the indexer's rename without a restart). `settings.json` is fixed (`timeout` fallback, `autoRotation:false`), with an ETag so the frame gets a 304 and does not rewrite its flash. `current.bmp` streams `cache/<frame's size dir>/<file>` from `Pick`, with `X-OpenPaper-Sleep-Seconds` from `Slots.plan` (the firmware applies it to this wake) the file name as ETag (304 on a repeat), and always a `Last-Modified` (firmware v0.1.41 skips a 200 without one when its stored validator is empty, e.g. after a URL change or a failed download). It logs the frame's `X-OpenPaper-*` status headers (battery, RSSI, wake reason). If the index is missing or empty, return 503 (the firmware retries after 5 min, 15 min, then hourly). `GET /admin` is a read-only HTML status page for any LAN IP: photos per pool, index write time, skipped counts, each frame's photo this slot.
+- **Cache:** `cache/portrait.tsv` and `cache/landscape.tsv` (pools, one per orientation that has a frame), and `cache/<w>x<h>[-cw|-ccw]/<file>.bmp` (one render per configured size and rotation), and `cache/skipped.tsv` (`<file>\t<portrait|landscape|square>`: favourites no frame can show, so the daily run does not download them again; a new frame of that orientation brings them back).
 - **Image format:** the firmware shows a 4-bit, top-down BMP of exactly the panel size as it is (each nibble a panel colour code: 0 black, 1 blue, 2 green, 3 red, 5 yellow, 6 white) and dithers anything else itself against ideal colours, which looks washed out. So the indexer boosts saturation/contrast and dithers against the panel's measured colours (from the firmware Web UI), then writes that BMP.
 - **Config:** `conf/frame.conf` (frames, API base URL, port, crop bias, image saturation/contrast) and `conf/credentials` (`account<TAB>password[<TAB>deviceToken]` per line, chmod 600). Paths come from argv[1] = the `frame` folder root.
 - **Glibc risk:** CI builds each binary twice, dynamically linked and fully static (`-static` linker option via a Mill flag). Spike 1 runs both on the DS118. Static avoids the glibc version question; we only use IP literals, so getaddrinfo/NSS issues don't apply. Keep whichever works.
@@ -31,11 +31,13 @@ core/src/                  # shared, no deps
   Slots.scala              # plan(nowSec) from the project plan, verbatim + tests
   LocalTime.scala          # @extern libc time()/localtime_r → (date "yyyy-mm-dd", secondsSinceMidnight)
   PhotoIndex.scala         # index format per orientation: one line per photo "<itemId>\t<file>.bmp"; read; writeAtomic (tmp + rename)
+  Skipped.scala            # cache/skipped.tsv: "<file>\t<kind>" for favourites no frame can show; read; writeAtomic
   Pick.scala               # seeded shuffle (FNV-1a + splitmix) per cycle; frames of one orientation share the walk (slot*m + k)
   Frames.scala             # Orientation, Rotation, FrameSpec (name, ip, w, h, rotation), parse frame.* lines, lookup by IP, frame share (k of m)
   Config.scala             # tiny key=value config reader (conf/frame.conf), credentials file reader
 server/src/
-  FrameServer.scala        # ServerSocket on 0.0.0.0:8090, one request at a time, exactly two fixed routes, 404 otherwise
+  FrameServer.scala        # ServerSocket on 0.0.0.0:8090, one request at a time, three fixed routes (two for frames, /admin), 404 otherwise
+  Admin.scala              # /admin status page HTML (pure), data gathered in FrameServer
   Settings.scala           # what the firmware reads (spike 3): fixed settings JSON, sleep header, status headers to log
 indexer/src/
   HttpClient.scala         # ~50 lines: java.net.Socket, HTTP/1.0, read to EOF, split status/headers/body, URL-encode query

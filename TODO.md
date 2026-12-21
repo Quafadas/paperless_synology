@@ -87,7 +87,7 @@ Deployed 2026-12-19 from CI run 50540365971 (`cb593df`, dynamic build). NAS `<na
 - [x] `conf/frame.conf`: `frame.living = <frame-ip> 480x800 cw` (the first indexer run had no conf file and fell back to the default frame).
 - [x] First indexer run as `frame`: <Account1> 7 + <Account2> 2 hearts, 6 portrait rendered, 2 landscape skipped, 0 failures.
 - [x] Frame's URLs point at the NAS: `http://<nas-ip>:8090/frame/current.bmp` and `/frame/settings.json`. The frame shows a photo from the NAS.
-- [x] Task Scheduler, both as `frame`: boot-up `frame-server` → `logs/server.log`; weekly `frame-indexer` (Sunday 03:00) → `logs/indexer.log`.
+- [x] Task Scheduler, both as `frame`: boot-up `frame-server` → `logs/server.log`; daily `frame-indexer` (23:00; was weekly Sunday 03:00) → `logs/indexer.log`.
 - [ ] Reboot the NAS and confirm `frame-server` comes back (a new `listening on :8090` block in `logs/server.log`).
 - [ ] FRITZ!Box: fixed IPv4 for the NAS (`<nas-ip>`) and the frame (`<frame-ip>`). No port forwarding or UPnP rules to the NAS.
 - [ ] DSM firewall: off for now. If it is turned on later, allow the LAN for DSM services first, then TCP 8090 from `<frame-ip>`, then default deny.
@@ -98,7 +98,7 @@ Deployed 2026-12-19 from CI run 50540365971 (`cb593df`, dynamic build). NAS `<na
 - [ ] Wake times in `logs/server.log` fall near 00:00 and 11:30, early wakes within 20 minutes.
 - [ ] Morning and afternoon photos differ, with no repeats until every photo has been shown.
 - [ ] Risk 4: review about 20 real crops. If heads clip, lower `crop.bias` or set `crop.mode = contain`.
-- [ ] The weekly log reports `0 failures` and exit code 0.
+- [ ] The daily log reports `0 failures` and exit code 0.
 - [ ] Check memory and CPU on the DS118 during the indexer run.
 - [ ] Risk 6, after the next DSM or Photos update: the indexer still finds favourites. If not, the old cache stays, and the log says so.
 

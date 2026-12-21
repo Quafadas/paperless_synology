@@ -8,11 +8,12 @@ import java.nio.file.{Files, Path}
 /** An HTTP response: status line, content type, extra headers and body bytes. */
 final case class Response(status: Int, reason: String, contentType: String, body: Array[Byte], headers: Seq[(String, String)] = Nil)
 
-/** Two fixed routes, nothing else. No path from the request is ever used to open a file: the folder
+/** Three fixed routes, nothing else. No path from the request is ever used to open a file: the folder
   * comes from the asking frame's configured size, the file name only from the index, and index
   * names are restricted to `[A-Za-z0-9_-]+.bmp`.
   *
-  * The asking frame is recognised by its IP (`frame.<name>` in `conf/frame.conf`); an unknown IP gets 403.
+  * The two frame routes recognise the asking frame by its IP (`frame.<name>` in `conf/frame.conf`); an
+  * unknown IP gets 403. `/admin` is a read-only status page for anyone on the LAN.
   *
   * @param now epoch seconds; injectable for tests
   */
@@ -37,6 +38,7 @@ final class FrameServer(cacheDir: Path, frames: Seq[FrameSpec] = Frames.Default,
       path match
         case "/frame/settings.json" => forFrame(peer)(_ => settings(headers.get("if-none-match")))
         case "/frame/current.bmp"   => forFrame(peer)(image(_, headers.get("if-none-match")))
+        case "/admin"               => admin()
         case _                      => text(404, "Not Found", "not found\n")
 
   private def forFrame(peer: String)(f: FrameSpec => Response): Response =
@@ -65,9 +67,7 @@ final class FrameServer(cacheDir: Path, frames: Seq[FrameSpec] = Frames.Default,
     val index = PhotoIndex.read(cacheDir, frame.orientation)
     if index.isEmpty then text(503, "Service Unavailable", s"no ${frame.orientation.label} photos indexed yet\n")
     else
-      val (date, slot, sleep) = currentSlot()
-      val (k, m)              = Frames.share(frames, frame)
-      val entry               = index(Pick.pick(date, slot, index.size, k, m))
+      val (entry, sleep) = pick(frame, index)
       val file                = cacheDir.resolve(frame.sizeDir).resolve(entry.file)
       if !PhotoIndex.isSafeFile(entry.file) || !Files.isRegularFile(file) then
         text(503, "Service Unavailable", "photo missing from cache\n")
@@ -78,6 +78,27 @@ final class FrameServer(cacheDir: Path, frames: Seq[FrameSpec] = Frames.Default,
         if matches(ifNoneMatch, etag) then
           Response(304, "Not Modified", "image/bmp", Array.emptyByteArray, headers)
         else Response(200, "OK", "image/bmp", Files.readAllBytes(file), headers)
+
+  /** The entry this slot picks for `frame` from a non-empty `index`, and the seconds to the next slot. */
+  private def pick(frame: FrameSpec, index: Vector[Entry]): (Entry, Int) =
+    val (date, slot, sleep) = currentSlot()
+    val (k, m)              = Frames.share(frames, frame)
+    (index(Pick.pick(date, slot, index.size, k, m)), sleep)
+
+  private def admin(): Response =
+    val active = Frames.orientations(frames)
+    val pools  = active.map(o => o -> PhotoIndex.read(cacheDir, o)).toMap
+    val info = active.map { o =>
+      val p       = cacheDir.resolve(PhotoIndex.fileName(o))
+      val written = if Files.isRegularFile(p) then Some(Files.getLastModifiedTime(p).toMillis / 1000) else None
+      Admin.Pool(o, pools(o).size, written)
+    }
+    // Skipped kinds that a frame now shows come back on the next indexer run, so leave them out.
+    val skipped = Skipped.read(cacheDir).values.filterNot(k => active.exists(_.label == k)).groupBy(identity).view.mapValues(_.size).toMap
+    val rows    = frames.map(f => Admin.FrameRow(f, Option.when(pools(f.orientation).nonEmpty)(pick(f, pools(f.orientation))._1.file)))
+    val (_, _, sleep) = currentSlot()
+    val html    = Admin.page(now(), info, skipped, rows, now() + sleep)
+    Response(200, "OK", "text/html; charset=utf-8", html.getBytes(java.nio.charset.StandardCharsets.UTF_8))
 
   private def text(status: Int, reason: String, body: String): Response =
     Response(status, reason, "text/plain; charset=utf-8", body.getBytes(US_ASCII))

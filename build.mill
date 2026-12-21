@@ -47,7 +47,7 @@ object server extends FrameModule {
   object test extends FrameTests
 }
 
-/** Weekly job: Synology Photos API → 480 × 800 JPEG cache. */
+/** Daily job: Synology Photos API → dithered BMP cache, one render per frame size. */
 object indexer extends FrameModule {
   def moduleDeps = Seq(core)
   def mvnDeps    = Seq(mvn"com.lihaoyi::ujson::4.4.3")

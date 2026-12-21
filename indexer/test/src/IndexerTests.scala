@@ -303,6 +303,31 @@ object IndexerEndToEndTests extends TestSuite:
       assert(images(root.cache.resolve("800x480")).size == 1, images(root.cache.resolve("480x800")).size == 1) // square photo 3 skipped
       assert(fake.calls.count(_.get("method").contains("get")) == 3)
     }
+    test("skipped photos are remembered: a warm run downloads nothing, a new landscape frame brings them back") {
+      val root = setup()
+      val favs = Map(("simon", "personal") -> Seq((1L, 96, 128), (2L, 128, 96), (3L, 64, 64)))
+      def run(c: Config) =
+        val fake = FakeSynology(Map("simon" -> "pw1"), favs)
+        val code = new Indexer(root, c, accounts.take(1), new SynologyApi(c, fake.http), quiet).run()
+        (code, fake.calls.count(_.get("method").contains("get")))
+      assert(run(conf) == (0, 3))
+      assert(Skipped.read(root.cache) == Map("p2_2_1.bmp" -> "landscape", "p3_3_1.bmp" -> "square"))
+      assert(run(conf) == (0, 0)) // everything cached or known to be skipped; prune kept skipped.tsv
+      assert(Files.exists(root.cache.resolve(Skipped.FileName)), portrait(root).map(_.id) == Vector("p1"))
+
+      val both = conf.copy(frames = Frames.Default :+ FrameSpec("hall", "192.168.1.41", 800, 480))
+      assert(run(both) == (0, 1)) // only the landscape photo is fetched again; the square one stays skipped
+      assert(PhotoIndex.read(root.cache, Orientation.Landscape).map(_.id) == Vector("p2"))
+      assert(Skipped.read(root.cache) == Map("p3_3_1.bmp" -> "square"))
+    }
+    test("a partial run keeps the skipped list") {
+      val root = setup()
+      val favs = Map(("simon", "personal") -> Seq((1L, 96, 128)), ("anna", "personal") -> Seq((2L, 128, 96)))
+      new Indexer(root, conf, accounts, new SynologyApi(conf, FakeSynology(Map("simon" -> "pw1", "anna" -> "pw2"), favs).http), quiet).run()
+      val changed = FakeSynology(Map("simon" -> "pw1", "anna" -> "NEW"), favs)
+      assert(new Indexer(root, conf, accounts, new SynologyApi(conf, changed.http), quiet).run() == 1)
+      assert(Skipped.read(root.cache) == Map("p2_2_1.bmp" -> "landscape"))
+    }
     test("a new panel size renders the missing size; a removed one is pruned with the old layout") {
       val root = setup()
       val favs = Map(("simon", "personal") -> Seq((1L, 96, 128), (2L, 96, 128)))
