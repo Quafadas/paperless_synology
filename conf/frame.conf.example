@@ -8,6 +8,9 @@ port = 8090
 # never turns a picture by 90 degrees, so a frame hung the other way round from its panel needs cw or ccw:
 # the 7.3" panel is 800x480, so hung in portrait it is 480x800 cw (spike 3). Frames of one orientation
 # never show the same photo in the same slot. With no frame lines: one 480x800 cw frame answering any IP.
+# The panel, and so the measured colours the picture is dithered to, follows from the size sent to the
+# panel: 800x480 is the 7.3" panel, 1200x1600 the 13.3" L (portrait natively: 1200x1600 as it hangs, or
+# 1600x1200 cw/ccw hung in landscape). Any other size gets the 7.3" colours.
 # frame.living = 192.168.1.40 480x800 cw
 # frame.study = 192.168.1.42 1200x1600
 # frame.hall  = 192.168.1.41 800x480

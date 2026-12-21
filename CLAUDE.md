@@ -51,7 +51,7 @@ indexer/src/
 indexer/resources/scala-native/
   stb_image.h, stb_image_resize2.h, stb_image_write.h   # vendored from nothings/stb at a pinned commit
   frame_image.c            # shim: decode(buf) → crop → resize onto a w×h canvas → saturation/contrast → Floyd-Steinberg onto
-                           #   the measured Spectra 6 palette → 4-bit top-down BMP, turned cw/ccw for the panel
+                           #   the panel's measured Spectra 6 palette (7.3" or 13.3" L, from the panel size) → 4-bit top-down BMP, turned cw/ccw
 spike/src/Hello.scala      # spike 1: prints uname-ish info + localtime, serves "ok <time>" on :8090
 .github/workflows/build.yml
 scripts/deploy.sh          # Mac → NAS: CI binaries for origin/main, verify, swap in (keep .prev), restart frame-server; --rollback
