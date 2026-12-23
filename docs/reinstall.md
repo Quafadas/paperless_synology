@@ -228,6 +228,11 @@ FRAME_NAS=<admin-account>@<nas-ip> scripts/deploy.sh
 
 It waits for the CI run of `origin/main` if it is still going, downloads the dynamic binaries, and uploads them over SSH. On the NAS it checks their SHA-256 and runs each once to prove it loads, before anything in `bin/` changes. Then it keeps the old binaries as `bin/*.prev`, swaps the new ones in, owned by `frame`, and restarts `frame-server` through its Task Scheduler task. It ends with the last lines of `server.log` and `OK: /admin answers`. You type the SSH login once and the sudo password once. Turn SSH off again afterwards.
 
+- With the admin login in 1Password: `scripts/deploy-op.sh` (same options). It reads the username and password with the `op` CLI, so nothing is typed, and the password is never on a command line or in a file. Put the item and address in `.deploy.env` in the repo root. It is gitignored:
+  ```sh
+  FRAME_OP_ITEM="op://<vault>/<item>"   # fields "username" and "password"
+  FRAME_NAS_HOST="<nas-ip>"
+  ```
 - A particular CI run: `scripts/deploy.sh --run <run-id>`. The static set: `FRAME_LINK=static`.
 - Something wrong after a deploy: `scripts/deploy.sh --rollback` puts `bin/*.prev` back and restarts the server.
 - By hand, if the script can't be used: get the binaries (step 1), upload them to `frame/bin/` with File Station, then over SSH `sudo chmod +x bin/*` and `sudo chown frame:users bin/*`, and stop and start `frame-server` in Task Scheduler.

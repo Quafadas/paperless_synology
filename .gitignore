@@ -9,3 +9,6 @@ conf/credentials
 conf/frame.conf
 # family photos saved by scripts/spike-api.sh
 spike-thumb-*.jpg
+
+# local deploy settings (1Password item, NAS address)
+.deploy.env

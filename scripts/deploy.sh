@@ -7,9 +7,12 @@
 #
 # FRAME_NAS can also be a Host alias from ~/.ssh/config (port, user, key).
 # Optional: FRAME_LINK=static (default dynamic), FRAME_ROOT (default /volume1/frame).
+# Optional: FRAME_ASKPASS=<program> that prints the admin password (SSH_ASKPASS style: the prompt is
+#   its first argument). It then answers the SSH login and sudo, so nothing is typed. The sudo
+#   password goes to the NAS on stdin, never on a command line. scripts/deploy-op.sh sets it up for 1Password.
 #
 # Needs: gh (logged in), SSH turned on in DSM (Control Panel → Terminal & SNMP), an admin account.
-# You are asked for the SSH login once and for the sudo password once.
+# Without FRAME_ASKPASS you are asked for the SSH login once and for the sudo password once.
 #
 # On the NAS it checks the files against their SHA-256, runs each new binary once (no arguments: it
 # must print its usage, which proves it loads on this NAS's glibc), keeps the old ones as
@@ -32,17 +35,45 @@ case "${1:-}" in
 esac
 
 work="$(mktemp -d)"
-ssh_opts=(-o ControlMaster=auto -o "ControlPath=$work/cm-%C" -o ControlPersist=120)
+# The SSH control socket gets its own short folder: a Unix socket path must stay under 104 bytes,
+# and macOS's $TMPDIR (/var/folders/...) is too long for it.
+sock="$(mktemp -d /tmp/fdeploy.XXXXXX)"
+ssh_opts=(-o ControlMaster=auto -o "ControlPath=$sock/cm" -o ControlPersist=120)
 cleanup() {
   ssh "${ssh_opts[@]}" -O exit "$nas" 2>/dev/null || true
-  rm -rf "$work"
+  rm -rf "$work" "$sock"
 }
 trap cleanup EXIT
+
+askpass="${FRAME_ASKPASS:-}"
+if [ -n "$askpass" ]; then
+  [ -x "$askpass" ] || { echo "FRAME_ASKPASS is not an executable: $askpass"; exit 2; }
+  export SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force DISPLAY="${DISPLAY:-:0}"
+fi
+
+# Runs "sudo <$1>" on the NAS. With FRAME_ASKPASS the password goes in on stdin (sudo -S); otherwise
+# sudo asks on the terminal.
+as_root() {
+  if [ -n "$askpass" ]; then
+    { "$askpass" "[sudo] NAS admin password: "; echo; } | ssh "${ssh_opts[@]}" "$nas" "sudo -S -p '' $1"
+  else
+    ssh "${ssh_opts[@]}" -t "$nas" "sudo $1"
+  fi
+}
 
 # Runs as root on the NAS: $1 = upload dir ("" for rollback), $2 = frame root, $3 = rollback|deploy.
 remote_script='
 set -eu
 dir="$1"; root="$2"; mode="$3"
+PATH="$PATH:/usr/syno/bin:/usr/syno/sbin"    # synoschedtask; sudo leaves these off the PATH
+# PIDs of running frame-server processes. DSM has no pgrep, so read /proc.
+server_pids() {
+  for p in /proc/[0-9]*; do
+    [ "$(cat "$p/comm" 2>/dev/null)" = frame-server ] && echo "${p#/proc/}"
+  done
+  return 0
+}
+trap "[ -z \"\$dir\" ] || rm -rf \"\$dir\"" EXIT    # the upload, also when a check fails
 bin="$root/bin"
 cd "$bin"
 
@@ -58,29 +89,39 @@ else
   cd "$dir"
   tar -xf bundle.tar
   sha256sum -c SHA256SUMS
+  # Stage next to the live binaries: DSM mounts /tmp noexec, and bin/ is where they must run anyway.
   for b in frame-server frame-indexer; do
-    chmod 755 "$b"
-    # With no arguments both print their usage and exit 2. Anything else (126, 127, a loader
-    # error about GLIBC) means this build cannot run here: stop before touching bin/.
-    set +e; out="$(./"$b" 2>&1)"; rc=$?; set -e
+    cp "$b" "$bin/.$b.new"
+    chown frame:users "$bin/.$b.new"
+    chmod 755 "$bin/.$b.new"
+  done
+  for b in frame-server frame-indexer; do
+    # Run as frame with no arguments: both print their usage and exit 2. Anything else (126, 127,
+    # a loader error about GLIBC) means this build cannot run here: drop the staged files.
+    set +e; out="$(sudo -u frame "$bin/.$b.new" 2>&1)"; rc=$?; set -e
     if [ "$rc" -ne 2 ]; then
+      rm -f "$bin/.frame-server.new" "$bin/.frame-indexer.new"
       echo "$b does not run on this NAS (exit $rc), nothing changed:"; echo "$out"; exit 1
     fi
   done
   for b in frame-server frame-indexer; do
-    [ -f "$bin/$b" ] && cp -p "$bin/$b" "$bin/$b.prev"
-    cp "$b" "$bin/.$b.new"
-    chown frame:users "$bin/.$b.new"
-    chmod 755 "$bin/.$b.new"
+    # Keep the running version as .prev, unless this is the same build deployed again (then .prev
+    # already holds the one before it).
+    if [ -f "$bin/$b" ] && [ "$(sha256sum < "$bin/$b")" != "$(sha256sum < "$bin/.$b.new")" ]; then
+      cp -p "$bin/$b" "$bin/$b.prev"
+    fi
     mv -f "$bin/.$b.new" "$bin/$b"    # a rename: an indexer that is running keeps its old file
-    echo "installed $b ($(wc -c < "$bin/$b") bytes), old one kept as $b.prev"
+    echo "installed $b ($(wc -c < "$bin/$b") bytes), previous one in $b.prev"
   done
 fi
 
 # Restart frame-server.
-if pgrep -x frame-server >/dev/null; then
-  pkill -x frame-server
-  i=0; while pgrep -x frame-server >/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+pids="$(server_pids)"
+if [ -n "$pids" ]; then
+  echo "stopping frame-server (pid $(echo $pids))"
+  kill $pids
+  i=0; while [ -n "$(server_pids)" ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+  if [ -n "$(server_pids)" ]; then echo "frame-server did not stop, killing it"; kill -9 $(server_pids); sleep 1; fi
 fi
 # Start it through its Task Scheduler task when that can be found, so DSM shows it as running and
 # its command line (log redirect, user frame) stays the one in the task. Otherwise start it directly.
@@ -108,13 +149,12 @@ done
 echo "--- logs/server.log"
 tail -n 6 "$root/logs/server.log"
 if [ "$code" = 200 ]; then echo "OK: /admin answers on :$port"; else echo "frame-server is not answering on :$port (last status $code)"; exit 1; fi
-[ -n "$dir" ] && rm -rf "$dir"
 exit 0
 '
 
 if [ "$mode" = rollback ]; then
   echo "Rolling back on $nas ..."
-  ssh "${ssh_opts[@]}" -t "$nas" "sudo sh -c '$(printf %s "$remote_script" | sed "s/'/'\\\\''/g")' deploy '' '$root' rollback"
+  as_root "sh -c '$(printf %s "$remote_script" | sed "s/'/'\\\\''/g")' deploy '' '$root' rollback"
   exit $?
 fi
 
@@ -142,5 +182,5 @@ for b in "${bins[@]}"; do [ -s "$work/bin/$b" ] || { echo "artifact has no $b"; 
 # 3. Upload over the SSH connection (no SCP/SFTP needed), then install as root.
 echo "Uploading to $nas ..."
 dir="$(ssh "${ssh_opts[@]}" "$nas" 'd=$(mktemp -d) && cat > "$d/bundle.tar" && echo "$d"' < "$work/bundle.tar")"
-ssh "${ssh_opts[@]}" -t "$nas" "sudo sh -c '$(printf %s "$remote_script" | sed "s/'/'\\\\''/g")' deploy '$dir' '$root' deploy"
+as_root "sh -c '$(printf %s "$remote_script" | sed "s/'/'\\\\''/g")' deploy '$dir' '$root' deploy"
 echo "Done. Turn SSH off again in DSM if you only turned it on for this."
